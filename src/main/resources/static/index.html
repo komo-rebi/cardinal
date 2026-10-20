@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>study-pi Agent</title>
 <!--
-  【本次目标】界面改版：对标主流 agent（DeepSeek/Codex/Qoder）——左侧会话导航 + 中间聊天 + 模型配置独立弹窗 + 可开关调试面板
-  【完成标准】左栏自动加载会话列表可切换；⚙ 弹窗改参数（localStorage 持久化，不保存不生效）；调试面板（请求/响应/元信息）顶栏可开关
+  【本次目标】界面精简：去掉右侧调试面板（trace 原文改为看 API 响应/后端日志）；保留会话导航 + 配置弹窗
+  【完成标准】两栏布局（侧栏+聊天）正常对话；⚙ 配置生效；气泡下方统计芯片仍显示模型/token/耗时/思考
   【不存】界面状态不入库：参数配置/面板开关存 localStorage（视图状态，讨论见持久化课）
 -->
 <style>
@@ -104,34 +104,6 @@
   #send { padding:10px 22px; border:none; border-radius:12px; background:var(--pri); color:#fff; font-size:13.5px; cursor:pointer; }
   #send:disabled { background:#93c5fd; cursor:not-allowed; }
 
-  /* ============ 右侧：调试面板（可开关） ============ */
-  #debug {
-    width:420px; flex-shrink:0; display:flex; flex-direction:column;
-    border-left:1px solid var(--bd); background:#fff;
-  }
-  .dbg-head {
-    padding:10px 14px; border-bottom:1px solid var(--bd); font-weight:600; font-size:13px; color:#111827;
-    display:flex; justify-content:space-between; align-items:center;
-  }
-  .dbg-head small { color:var(--muted); font-weight:400; margin-left:6px; }
-  .dbg-tools { display:flex; gap:8px; padding:8px 12px; border-bottom:1px solid var(--bd); align-items:center; }
-  .tabs { display:flex; gap:2px; flex:1; }
-  .tabs button {
-    padding:5px 10px; font-size:12px; border:1px solid #d1d5db; background:#fff;
-    border-radius:6px; cursor:pointer; color:#374151;
-  }
-  .tabs button.active { background:#eff6ff; border-color:var(--pri); color:var(--pri); font-weight:600; }
-  .viewer { flex:1; overflow:auto; padding:12px 14px; font-family:ui-monospace,Consolas,monospace; font-size:12px; line-height:1.55; background:#fbfbfd; }
-  .viewer pre { white-space:pre-wrap; word-break:break-word; }
-  .chips { display:flex; flex-wrap:wrap; gap:6px; }
-  .chip { font-size:11.5px; padding:3px 9px; border-radius:999px; background:#f3f4f6; color:#374151; border:1px solid var(--bd); }
-  .chip b { color:#111827; }
-  .chip.warn { background:#fffbeb; border-color:#fde68a; color:#92400e; }
-  .chip.bad { background:#fef2f2; border-color:#fecaca; color:#b91c1c; }
-  .k { color:#7c3aed; } .s { color:#047857; } .n { color:#b45309; } .lit { color:#2563eb; }
-  .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 10px; font-size:12px; }
-  .kv .kk { color:var(--muted); }
-
   /* ============ 模型配置弹窗 ============ */
   #config-overlay {
     position:fixed; inset:0; background:rgba(17,24,39,.45); z-index:50;
@@ -164,9 +136,8 @@
   .btn.primary { background:var(--pri); border-color:var(--pri); color:#fff; }
   .btn.primary:hover { background:#1d4ed8; color:#fff; }
 
-  /* 窄屏：侧栏/调试面板改为悬浮，避免挤压聊天区 */
+  /* 窄屏：侧栏悬浮，避免挤压聊天区 */
   @media (max-width: 980px) {
-    #debug { position:fixed; right:0; top:0; bottom:0; z-index:40; box-shadow:-8px 0 24px rgba(0,0,0,.08); }
     #sidebar { position:fixed; left:0; top:0; bottom:0; z-index:40; box-shadow:8px 0 24px rgba(0,0,0,.08); }
     body.side-collapsed #sidebar { margin-left:-264px; }
   }
@@ -192,7 +163,6 @@
     <button class="icon-btn" id="btn-side" title="收起/展开侧栏">☰</button>
     <span id="chat-title">新对话</span>
     <span class="model-badge" id="head-model">默认模型</span>
-    <button class="icon-btn" id="btn-debug" title="调试面板开关">🔬 调试</button>
   </header>
   <div id="messages"></div>
   <div class="composer">
@@ -202,19 +172,6 @@
     </div>
   </div>
 </main>
-
-<!-- 右：调试面板 -->
-<aside id="debug">
-  <div class="dbg-head">调用解剖实验室<small>看线上字节</small></div>
-  <div class="dbg-tools">
-    <div class="tabs">
-      <button data-tab="request" class="active">请求 JSON</button>
-      <button data-tab="response">响应 JSON</button>
-      <button data-tab="meta">元信息</button>
-    </div>
-  </div>
-  <div class="viewer"><pre id="viewer">发送一条消息后，这里显示线上字节。</pre></div>
-</aside>
 
 <!-- 模型配置弹窗 -->
 <div id="config-overlay" hidden>
@@ -263,11 +220,9 @@
   const $ = (id) => document.getElementById(id);
   const messagesEl = $('messages'), input = $('input'), sendBtn = $('send');
   const sessList = $('sess-list'), chatTitle = $('chat-title'), headModel = $('head-model');
-  const viewer = $('viewer'), debugPanel = $('debug'), overlay = $('config-overlay');
+  const overlay = $('config-overlay');
 
   let currentSessionId = null;
-  let last = { request: '', response: '', meta: '' };
-  let activeTab = 'request';
 
   const PARAM_IDS = ['model','system','temperature','top_p','max_tokens','n','presence_penalty','frequency_penalty','seed','stop'];
   const NUMERIC = new Set(['temperature','top_p','max_tokens','n','presence_penalty','frequency_penalty','seed']);
@@ -279,31 +234,6 @@
   function escapeHtml(s) {
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   }
-  function highlightJson(text) {
-    return escapeHtml(text)
-      .replace(/&quot;([^&]*?)&quot;(\s*:)/g, '<span class="k">"$1"</span>$2')
-      .replace(/:\s*&quot;([\s\S]*?)&quot;/g, ': <span class="s">"$1"</span>')
-      .replace(/\b(true|false|null)\b/g, '<span class="lit">$1</span>')
-      .replace(/:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g, ': <span class="n">$1</span>');
-  }
-  function pretty(jsonText) {
-    if (!jsonText) return '';
-    try { return JSON.stringify(JSON.parse(jsonText), null, 2); } catch { return jsonText; }
-  }
-  function renderTab() {
-    if (activeTab === 'meta') { viewer.innerHTML = last.meta || '暂无元信息'; return; }
-    const raw = activeTab === 'request' ? last.request : last.response;
-    viewer.innerHTML = raw ? highlightJson(pretty(raw)) : '暂无数据。';
-  }
-  document.querySelectorAll('.tabs button').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.tabs button').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      activeTab = btn.dataset.tab;
-      renderTab();
-    });
-  });
-
   // ---------- 配置：localStorage 读写 ----------
   function loadConfig() {
     try { return JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch { return {}; }
@@ -370,21 +300,15 @@
     try {
       const ui = JSON.parse(localStorage.getItem(UI_KEY)) || {};
       if (ui.sideCollapsed) document.body.classList.add('side-collapsed');
-      if (ui.debugOpen === false) debugPanel.hidden = true;
     } catch { /* 忽略坏数据 */ }
   }
   function persistUi() {
     localStorage.setItem(UI_KEY, JSON.stringify({
-      sideCollapsed: document.body.classList.contains('side-collapsed'),
-      debugOpen: !debugPanel.hidden
+      sideCollapsed: document.body.classList.contains('side-collapsed')
     }));
   }
   $('btn-side').addEventListener('click', () => {
     document.body.classList.toggle('side-collapsed');
-    persistUi();
-  });
-  $('btn-debug').addEventListener('click', () => {
-    debugPanel.hidden = !debugPanel.hidden;
     persistUi();
   });
 
@@ -526,7 +450,6 @@
         }
       }
       highlightActiveSession();
-      renderTab();
     } catch (err) {
       addRow('ai', '加载会话失败：' + err.message, false);
     }
@@ -536,8 +459,6 @@
     currentSessionId = null;
     chatTitle.textContent = '新对话';
     messagesEl.innerHTML = '';
-    last = { request: '', response: '', meta: '' };
-    renderTab();
     highlightActiveSession();
     input.focus();
   }
@@ -571,7 +492,6 @@
           metaText: nowTime() + ' · ' + elapsed + 's',
           isError: true
         });
-        last = { request: '', response: '', meta: '<span class="chip bad">请求失败：' + escapeHtml(data.error || '') + '</span>' };
       } else {
         currentSessionId = data.sessionId || currentSessionId;
         if (chatTitle.textContent === '新对话') chatTitle.textContent = message.slice(0, 30);
@@ -581,14 +501,8 @@
           stats: buildStats(data, elapsed),
           reasoning: data.reasoningContent
         });
-        last = {
-          request: data.trace ? data.trace.requestBody : '',
-          response: data.trace ? data.trace.responseBody : '',
-          meta: buildMeta(data, elapsed)
-        };
         refreshSessions(); // 新会话/更新时间立即反映到左栏
       }
-      renderTab();
     } catch (err) {
       const elapsed = ((performance.now() - started) / 1000).toFixed(2);
       updateRow(reply, {
@@ -616,34 +530,10 @@
     input.style.height = Math.min(input.scrollHeight, 160) + 'px';
   });
 
-  function buildMeta(data, elapsed) {
-    const u = data.usage;
-    const chips = [
-      `<span class="chip">HTTP <b>${data.trace ? data.trace.httpStatus : '-'}</b></span>`,
-      `<span class="chip">耗时 <b>${data.trace ? data.trace.elapsedMillis : '-'} ms</b>（浏览器侧 ${elapsed}s）</span>`,
-      `<span class="chip ${data.finishReason === 'length' ? 'warn' : ''}">finish_reason <b>${escapeHtml(String(data.finishReason ?? 'null'))}</b></span>`,
-      `<span class="chip">请求模型 <b>${escapeHtml(data.requestedModel || '-')}</b></span>`,
-      `<span class="chip">实际服务 <b>${escapeHtml(data.servedModel || data.requestedModel || '-')}</b></span>`,
-      `<span class="chip">choices <b>${data.choiceCount ?? 1}</b></span>`,
-      u ? `<span class="chip">prompt_tokens <b>${u.promptTokens}</b></span>` : '<span class="chip warn">usage 缺失</span>',
-      u ? `<span class="chip">completion_tokens <b>${u.completionTokens}</b></span>` : '',
-      u ? `<span class="chip">total_tokens <b>${u.totalTokens}</b></span>` : '',
-      data.reasoningContent ? `<span class="chip">思考 <b>${data.reasoningContent.length}</b> 字${data.usage && data.usage.reasoningTokens != null ? ` · <b>${data.usage.reasoningTokens}</b> tok` : ''}</span>` : ''
-    ].join('');
-    const url = data.trace ? escapeHtml(data.trace.url) : '-';
-    return `<div class="chips">${chips}</div>
-      <div class="kv" style="margin-top:10px">
-        <span class="kk">请求地址</span><span>${url}</span>
-        <span class="kk">Agent 侧耗时</span><span>${data.trace ? data.trace.elapsedMillis + ' ms' : '-'}</span>
-        <span class="kk">提示</span><span>响应 JSON 里 choices 可能有 ${data.choiceCount ?? 1} 项，界面气泡只展示第 1 项</span>
-      </div>`;
-  }
-
   // ---------- 启动 ----------
   restoreUi();
   renderConfigSummary();
   refreshSessions();
-  renderTab();
 })();
 </script>
 </body>
