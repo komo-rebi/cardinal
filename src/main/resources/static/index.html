@@ -3,60 +3,90 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>study-pi 调用解剖实验室</title>
+<title>study-pi Agent</title>
 <!--
-  【本次目标】学习计划 1-2：一次 LLM 调用的入参可改、出参原文可见（ADR-0008）
-  【完成标准】改参数 → 发送 → 同屏看到回复、usage、finish_reason、请求 JSON、响应 JSON、耗时、HTTP 状态
-  【不做】流式（目标 5）、多轮历史（目标 2）
+  【本次目标】界面改版：对标主流 agent（DeepSeek/Codex/Qoder）——左侧会话导航 + 中间聊天 + 模型配置独立弹窗 + 可开关调试面板
+  【完成标准】左栏自动加载会话列表可切换；⚙ 弹窗改参数（localStorage 持久化，不保存不生效）；调试面板（请求/响应/元信息）顶栏可开关
+  【不存】界面状态不入库：参数配置/面板开关存 localStorage（视图状态，讨论见持久化课）
 -->
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  :root { --bd:#e5e7eb; --muted:#6b7280; --pri:#2563eb; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  :root { --bd:#e5e7eb; --muted:#6b7280; --pri:#2563eb; --side:#f9fafb; }
+  html,body { height:100%; }
   body {
-    font-family: "Microsoft YaHei","PingFang SC",system-ui,sans-serif;
-    background:#f3f4f6; height:100vh; display:flex; overflow:hidden;
+    font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+    background:#fff; display:flex; overflow:hidden;
   }
-  /* ---------- 左：对话 ---------- */
-  .chat { flex:1; min-width:360px; display:flex; flex-direction:column; background:#fff; border-right:1px solid var(--bd); }
-  .chat header, .lab header { padding:12px 18px; border-bottom:1px solid var(--bd); font-weight:600; font-size:14px; color:#111827; }
-  .chat header { display:flex; justify-content:space-between; align-items:center; }
-  .hdr-btn { font-size:12px; padding:4px 10px; border:1px solid var(--bd); background:#fff; border-radius:6px; cursor:pointer; color:#374151; margin-left:6px; }
-  .hdr-btn:hover { background:#f3f4f6; }
-  /* 会话抽屉：覆盖在对话栏上方的列表面板 */
-  .chat { position:relative; }
-  .drawer { position:absolute; top:0; left:0; right:0; bottom:0; background:#fff; z-index:5; display:flex; flex-direction:column; }
-  /* hidden 属性的 UA 样式 display:none 会被上面的 .drawer{display:flex} 覆盖，必须显式补回 */
-  .drawer[hidden] { display:none; }
-  .drawer-head { padding:12px 18px; border-bottom:1px solid var(--bd); font-weight:600; font-size:14px; display:flex; justify-content:space-between; cursor:default; }
-  #drawer-close { cursor:pointer; color:#9ca3af; font-size:18px; line-height:1; }
-  #drawer-close:hover { color:#111827; }
-  .drawer-empty { padding:24px 18px; color:#9ca3af; font-size:13px; }
-  .sess-item { padding:10px 18px; border-bottom:1px solid #f3f4f6; cursor:pointer; }
-  .sess-item:hover { background:#f9fafb; }
+  [hidden] { display:none !important; } /* 全局兜底：任何 display 声明都不得覆盖 hidden（抽屉课的教训） */
+
+  /* ============ 左侧：会话导航 ============ */
+  #sidebar {
+    width:264px; flex-shrink:0; display:flex; flex-direction:column;
+    background:var(--side); border-right:1px solid var(--bd); transition:margin-left .18s ease;
+  }
+  body.side-collapsed #sidebar { margin-left:-264px; }
+  .sb-head { padding:12px 12px 8px; }
+  .btn-new {
+    width:100%; padding:10px; border:1px solid #d1d5db; border-radius:10px; background:#fff;
+    font-size:13.5px; font-weight:600; color:#111827; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;
+  }
+  .btn-new:hover { border-color:var(--pri); color:var(--pri); }
+  #sess-list { flex:1; overflow-y:auto; padding:6px 8px; }
+  .sb-empty { padding:18px 10px; color:#9ca3af; font-size:12.5px; text-align:center; }
+  .sess-item {
+    padding:8px 10px; border-radius:8px; cursor:pointer; margin-bottom:2px;
+    border-left:3px solid transparent;
+  }
+  .sess-item:hover { background:#eef1f5; }
+  .sess-item.active { background:#e8edfb; border-left-color:var(--pri); }
   .sess-title { font-size:13px; color:#111827; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .sess-meta { font-size:11px; color:#9ca3af; margin-top:2px; }
-  .sess-active { background:#eef2ff; }
-  .chat header small, .lab header small { color:var(--muted); font-weight:400; margin-left:8px; }
-  #messages { flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:12px; }
+  .sb-foot { padding:10px 12px; border-top:1px solid var(--bd); }
+  .btn-config {
+    width:100%; padding:9px; border:none; border-radius:8px; background:transparent;
+    font-size:13px; color:#374151; cursor:pointer; display:flex; align-items:center; gap:8px; text-align:left;
+  }
+  .btn-config:hover { background:#eef1f5; }
+  #cfg-summary { display:block; font-size:11px; color:#9ca3af; margin:3px 0 0 26px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+  /* ============ 中间：聊天区 ============ */
+  .chatbox { flex:1; min-width:0; display:flex; flex-direction:column; }
+  .chat-head {
+    display:flex; align-items:center; gap:10px; padding:10px 16px;
+    border-bottom:1px solid var(--bd); background:#fff;
+  }
+  .icon-btn {
+    border:none; background:transparent; font-size:16px; cursor:pointer; color:#6b7280;
+    padding:5px 8px; border-radius:6px; line-height:1;
+  }
+  .icon-btn:hover { background:#f3f4f6; color:#111827; }
+  #chat-title { font-size:14px; font-weight:600; color:#111827; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .model-badge {
+    font-size:11.5px; color:#4f46e5; background:#eef2ff; border:1px solid #c7d2fe;
+    padding:2px 10px; border-radius:999px; white-space:nowrap;
+  }
+  #messages { flex:1; overflow-y:auto; padding:20px 22px; display:flex; flex-direction:column; gap:14px; }
+  #messages:empty::before {
+    content:"开始你的第一句话 —— 每次调用的完整字节都在右上「调试」面板里";
+    margin:auto; color:#9ca3af; font-size:13px;
+  }
   .row { display:flex; }
   .row.user { justify-content:flex-end; }
-  .bubble { max-width:80%; padding:9px 13px; border-radius:10px; line-height:1.6; font-size:13.5px; white-space:pre-wrap; word-break:break-word; }
-  .user .bubble { background:var(--pri); color:#fff; }
-  .ai .bubble { background:#f3f4f6; color:#111827; }
+  .bubble {
+    max-width:78%; padding:10px 14px; border-radius:12px; line-height:1.65;
+    font-size:13.5px; white-space:pre-wrap; word-break:break-word;
+  }
+  .user .bubble { background:var(--pri); color:#fff; border-bottom-right-radius:4px; }
+  .ai .bubble { background:#f3f4f6; color:#111827; border-bottom-left-radius:4px; }
   .ai.error .bubble { background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; }
   .pending .bubble { color:var(--muted); font-style:italic; }
   .meta { font-size:11px; color:#9ca3af; margin-top:4px; }
-  /* 本次调用摘要：模型 / 耗时 / token / 终止原因 */
   .stats { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .stat { font-size:11px; color:#4b5563; background:#fff; border:1px solid var(--bd); border-radius:6px; padding:2px 7px; }
   .stat b { color:#111827; font-weight:600; }
   .stat.warn { background:#fffbeb; border-color:#fde68a; color:#92400e; }
   .stat.warn b { color:#92400e; }
-  /* 思考过程：原生 details 实现展开/收起，不依赖 JS */
-  .thinking {
-    margin-top:8px; border-left:2px solid #c7d2fe; background:#f8fafc;
-    border-radius:0 6px 6px 0; padding:6px 10px;
-  }
+  .thinking { margin-top:8px; border-left:2px solid #c7d2fe; background:#f8fafc; border-radius:0 6px 6px 0; padding:6px 10px; }
   .thinking summary { cursor:pointer; font-size:11.5px; color:#4f46e5; user-select:none; outline:none; }
   .thinking summary:hover { color:#3730a3; }
   .thinking-body {
@@ -64,33 +94,34 @@
     padding-top:6px; font-size:12.5px; line-height:1.65; color:#6b7280;
     white-space:pre-wrap; word-break:break-word;
   }
-  form { display:flex; gap:8px; padding:12px 18px; border-top:1px solid var(--bd); }
-  #input { flex:1; padding:9px 12px; border:1px solid #d1d5db; border-radius:8px; font-size:13.5px; outline:none; }
-  #input:focus { border-color:var(--pri); }
-  #send { padding:9px 20px; border:none; border-radius:8px; background:var(--pri); color:#fff; font-size:13.5px; cursor:pointer; }
-  #send:disabled { background:#93c5fd; cursor:not-allowed; }
-  /* ---------- 右：参数实验室 ---------- */
-  .lab { width:460px; display:flex; flex-direction:column; background:#fff; }
-  .params { padding:14px 16px; border-bottom:1px solid var(--bd); overflow-y:auto; max-height:52%; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; }
-  .field { display:flex; flex-direction:column; gap:3px; }
-  .field.full { grid-column:1 / -1; }
-  .field label { font-size:11.5px; color:var(--muted); }
-  .field label b { color:#374151; font-weight:600; }
-  .field input, .field textarea {
-    padding:6px 9px; border:1px solid #d1d5db; border-radius:6px; font-size:12.5px;
-    font-family:ui-monospace,Consolas,monospace; outline:none;
+  .composer { padding:12px 18px 14px; border-top:1px solid var(--bd); }
+  .composer-box { display:flex; gap:8px; align-items:flex-end; max-width:860px; margin:0 auto; }
+  #input {
+    flex:1; resize:none; padding:10px 13px; border:1px solid #d1d5db; border-radius:12px;
+    font-size:13.5px; font-family:inherit; line-height:1.5; outline:none; max-height:160px;
   }
-  .field input:focus, .field textarea:focus { border-color:var(--pri); }
-  .field textarea { resize:vertical; min-height:44px; }
-  .hint { grid-column:1 / -1; font-size:11px; color:#9ca3af; }
-  .lab-tools { display:flex; gap:8px; padding:10px 16px; border-bottom:1px solid var(--bd); align-items:center; }
-  .lab-tools button { padding:5px 12px; font-size:12px; border:1px solid #d1d5db; background:#fff; border-radius:6px; cursor:pointer; color:#374151; }
-  .lab-tools button:hover { border-color:var(--pri); color:var(--pri); }
-  .tabs { display:flex; gap:2px; }
-  .tabs button { border-radius:6px 6px 0 0; }
+  #input:focus { border-color:var(--pri); }
+  #send { padding:10px 22px; border:none; border-radius:12px; background:var(--pri); color:#fff; font-size:13.5px; cursor:pointer; }
+  #send:disabled { background:#93c5fd; cursor:not-allowed; }
+
+  /* ============ 右侧：调试面板（可开关） ============ */
+  #debug {
+    width:420px; flex-shrink:0; display:flex; flex-direction:column;
+    border-left:1px solid var(--bd); background:#fff;
+  }
+  .dbg-head {
+    padding:10px 14px; border-bottom:1px solid var(--bd); font-weight:600; font-size:13px; color:#111827;
+    display:flex; justify-content:space-between; align-items:center;
+  }
+  .dbg-head small { color:var(--muted); font-weight:400; margin-left:6px; }
+  .dbg-tools { display:flex; gap:8px; padding:8px 12px; border-bottom:1px solid var(--bd); align-items:center; }
+  .tabs { display:flex; gap:2px; flex:1; }
+  .tabs button {
+    padding:5px 10px; font-size:12px; border:1px solid #d1d5db; background:#fff;
+    border-radius:6px; cursor:pointer; color:#374151;
+  }
   .tabs button.active { background:#eff6ff; border-color:var(--pri); color:var(--pri); font-weight:600; }
-  .viewer { flex:1; overflow:auto; padding:12px 16px; font-family:ui-monospace,Consolas,monospace; font-size:12px; line-height:1.55; background:#fbfbfd; }
+  .viewer { flex:1; overflow:auto; padding:12px 14px; font-family:ui-monospace,Consolas,monospace; font-size:12px; line-height:1.55; background:#fbfbfd; }
   .viewer pre { white-space:pre-wrap; word-break:break-word; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; }
   .chip { font-size:11.5px; padding:3px 9px; border-radius:999px; background:#f3f4f6; color:#374151; border:1px solid var(--bd); }
@@ -100,78 +131,147 @@
   .k { color:#7c3aed; } .s { color:#047857; } .n { color:#b45309; } .lit { color:#2563eb; }
   .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 10px; font-size:12px; }
   .kv .kk { color:var(--muted); }
+
+  /* ============ 模型配置弹窗 ============ */
+  #config-overlay {
+    position:fixed; inset:0; background:rgba(17,24,39,.45); z-index:50;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .config-card {
+    width:min(660px, 94vw); max-height:88vh; background:#fff; border-radius:14px;
+    display:flex; flex-direction:column; box-shadow:0 20px 50px rgba(0,0,0,.25);
+  }
+  .config-head { display:flex; justify-content:space-between; align-items:center; padding:14px 18px; border-bottom:1px solid var(--bd); }
+  .config-head b { font-size:15px; color:#111827; }
+  .config-body { overflow-y:auto; padding:16px 18px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px 14px; }
+  .field { display:flex; flex-direction:column; gap:4px; }
+  .field.full { grid-column:1 / -1; }
+  .field label { font-size:11.5px; color:var(--muted); }
+  .field label b { color:#374151; font-weight:600; }
+  .field input, .field textarea {
+    padding:7px 10px; border:1px solid #d1d5db; border-radius:7px; font-size:12.5px;
+    font-family:ui-monospace,Consolas,monospace; outline:none;
+  }
+  .field input:focus, .field textarea:focus { border-color:var(--pri); }
+  .field textarea { resize:vertical; min-height:46px; }
+  .hint { grid-column:1 / -1; font-size:11px; color:#9ca3af; line-height:1.6; }
+  .config-foot { display:flex; justify-content:space-between; align-items:center; padding:12px 18px; border-top:1px solid var(--bd); }
+  .config-foot .left { font-size:11.5px; color:#9ca3af; }
+  .config-foot .right { display:flex; gap:8px; }
+  .btn { padding:8px 18px; border-radius:8px; font-size:13px; cursor:pointer; border:1px solid #d1d5db; background:#fff; color:#374151; }
+  .btn:hover { border-color:var(--pri); color:var(--pri); }
+  .btn.primary { background:var(--pri); border-color:var(--pri); color:#fff; }
+  .btn.primary:hover { background:#1d4ed8; color:#fff; }
+
+  /* 窄屏：侧栏/调试面板改为悬浮，避免挤压聊天区 */
+  @media (max-width: 980px) {
+    #debug { position:fixed; right:0; top:0; bottom:0; z-index:40; box-shadow:-8px 0 24px rgba(0,0,0,.08); }
+    #sidebar { position:fixed; left:0; top:0; bottom:0; z-index:40; box-shadow:8px 0 24px rgba(0,0,0,.08); }
+    body.side-collapsed #sidebar { margin-left:-264px; }
+  }
 </style>
 </head>
 <body>
-<!-- 左：对话 -->
-<main class="chat">
-  <header>
-    <span>study-pi 对话<small id="sid-hint">POST /api/chat</small></span>
-    <span>
-      <button type="button" id="btn-new" class="hdr-btn">＋ 新会话</button>
-      <button type="button" id="btn-sessions" class="hdr-btn">☰ 历史</button>
-    </span>
-  </header>
-  <div id="session-drawer" class="drawer" hidden>
-    <div class="drawer-head">历史会话<span id="drawer-close" title="关闭">×</span></div>
-    <div id="session-list"><div class="drawer-empty">点击右上角「☰ 历史」加载会话列表</div></div>
-  </div>
-  <div id="messages"></div>
-  <form id="form">
-    <input id="input" placeholder="输入问题，回车发送" autocomplete="off" autofocus>
-    <button id="send" type="submit">发送</button>
-  </form>
-</main>
 
-<!-- 右：参数实验室 -->
-<aside class="lab">
-  <header>调用解剖实验室<small>改参数 → 看线上字节</small></header>
-  <div class="params">
-    <div class="grid">
-      <div class="field full">
-        <label><b>model</b>（留空=服务端配置）</label>
-        <input id="p-model" placeholder="如 glm-5.3-flash">
-      </div>
-      <div class="field full">
-        <label><b>system</b>（人设提示词）</label>
-        <textarea id="p-system" placeholder="留空=默认：你是一个简洁的中文技术助手…"></textarea>
-      </div>
-      <div class="field"><label><b>temperature</b> 0~2</label><input id="p-temperature" type="number" step="0.1" placeholder="默认 1"></div>
-      <div class="field"><label><b>top_p</b> 0~1</label><input id="p-top_p" type="number" step="0.05" placeholder="默认 1"></div>
-      <div class="field"><label><b>max_tokens</b></label><input id="p-max_tokens" type="number" step="1" placeholder="默认=模型上限"></div>
-      <div class="field"><label><b>n</b> 候选数</label><input id="p-n" type="number" step="1" placeholder="默认 1"></div>
-      <div class="field"><label><b>presence_penalty</b> -2~2</label><input id="p-presence_penalty" type="number" step="0.1" placeholder="默认 0"></div>
-      <div class="field"><label><b>frequency_penalty</b> -2~2</label><input id="p-frequency_penalty" type="number" step="0.1" placeholder="默认 0"></div>
-      <div class="field"><label><b>seed</b> 近似确定性</label><input id="p-seed" type="number" step="1" placeholder="不传"></div>
-      <div class="field"><label><b>stop</b> 逗号分隔</label><input id="p-stop" placeholder="如 。,###"></div>
-      <div class="hint">留空 = 该字段不发送（由上游取默认值）。完整字段说明见 docs/llm参数速查.md。</div>
+<!-- 左：会话导航 -->
+<aside id="sidebar">
+  <div class="sb-head">
+    <button class="btn-new" id="btn-new">＋ 新对话</button>
+  </div>
+  <div id="sess-list"><div class="sb-empty">加载中…</div></div>
+  <div class="sb-foot">
+    <button class="btn-config" id="btn-config">⚙ 模型配置</button>
+    <span id="cfg-summary-text" style="display:block;font-size:11px;color:#9ca3af;margin:5px 0 0 26px;">默认参数（服务端决定）</span>
+  </div>
+</aside>
+
+<!-- 中：聊天 -->
+<main class="chatbox">
+  <header class="chat-head">
+    <button class="icon-btn" id="btn-side" title="收起/展开侧栏">☰</button>
+    <span id="chat-title">新对话</span>
+    <span class="model-badge" id="head-model">默认模型</span>
+    <button class="icon-btn" id="btn-debug" title="调试面板开关">🔬 调试</button>
+  </header>
+  <div id="messages"></div>
+  <div class="composer">
+    <div class="composer-box">
+      <textarea id="input" rows="1" placeholder="输入问题，Enter 发送 / Shift+Enter 换行" autofocus></textarea>
+      <button id="send" type="button">发送</button>
     </div>
   </div>
-  <div class="lab-tools">
+</main>
+
+<!-- 右：调试面板 -->
+<aside id="debug">
+  <div class="dbg-head">调用解剖实验室<small>看线上字节</small></div>
+  <div class="dbg-tools">
     <div class="tabs">
       <button data-tab="request" class="active">请求 JSON</button>
       <button data-tab="response">响应 JSON</button>
       <button data-tab="meta">元信息</button>
     </div>
-    <button id="reset">重置参数</button>
   </div>
   <div class="viewer"><pre id="viewer">发送一条消息后，这里显示线上字节。</pre></div>
 </aside>
 
+<!-- 模型配置弹窗 -->
+<div id="config-overlay" hidden>
+  <div class="config-card">
+    <div class="config-head">
+      <b>⚙ 模型配置</b>
+      <button class="icon-btn" id="config-close" title="关闭">✕</button>
+    </div>
+    <div class="config-body">
+      <div class="grid">
+        <div class="field full">
+          <label><b>model</b>（留空=服务端配置）</label>
+          <input id="p-model" placeholder="如 glm-5.3-flash">
+        </div>
+        <div class="field full">
+          <label><b>system</b>（人设提示词）</label>
+          <textarea id="p-system" placeholder="留空=默认：你是一个简洁的中文技术助手…"></textarea>
+        </div>
+        <div class="field"><label><b>temperature</b> 0~2</label><input id="p-temperature" type="number" step="0.1" placeholder="默认 1"></div>
+        <div class="field"><label><b>top_p</b> 0~1</label><input id="p-top_p" type="number" step="0.05" placeholder="默认 1"></div>
+        <div class="field"><label><b>max_tokens</b></label><input id="p-max_tokens" type="number" step="1" placeholder="默认=模型上限"></div>
+        <div class="field"><label><b>n</b> 候选数</label><input id="p-n" type="number" step="1" placeholder="默认 1"></div>
+        <div class="field"><label><b>presence_penalty</b> -2~2</label><input id="p-presence_penalty" type="number" step="0.1" placeholder="默认 0"></div>
+        <div class="field"><label><b>frequency_penalty</b> -2~2</label><input id="p-frequency_penalty" type="number" step="0.1" placeholder="默认 0"></div>
+        <div class="field"><label><b>seed</b> 近似确定性</label><input id="p-seed" type="number" step="1" placeholder="不传"></div>
+        <div class="field"><label><b>stop</b> 逗号分隔</label><input id="p-stop" placeholder="如 。,###"></div>
+        <div class="hint">
+          留空 = 该字段不发送（由上游取默认值）。保存后只对<b>之后的请求</b>生效，已发出的历史消息不受影响。
+          字段含义见 docs/llm参数速查.md。
+        </div>
+      </div>
+    </div>
+    <div class="config-foot">
+      <span class="left">配置保存在浏览器 localStorage，仅本机生效</span>
+      <span class="right">
+        <button class="btn" id="config-reset">全部清空</button>
+        <button class="btn" id="config-cancel">取消</button>
+        <button class="btn primary" id="config-save">保存</button>
+      </span>
+    </div>
+  </div>
+</div>
+
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const messagesEl = $('messages'), form = $('form'), input = $('input'), sendBtn = $('send');
-  const drawer = $('session-drawer'), sessionList = $('session-list'), sidHint = $('sid-hint');
+  const messagesEl = $('messages'), input = $('input'), sendBtn = $('send');
+  const sessList = $('sess-list'), chatTitle = $('chat-title'), headModel = $('head-model');
+  const viewer = $('viewer'), debugPanel = $('debug'), overlay = $('config-overlay');
 
-  // 当前会话：null=下一轮消息会新建会话；发过一次后由服务端返回并固定
   let currentSessionId = null;
-  const viewer = $('viewer');
-  const PARAM_IDS = ['model','system','temperature','top_p','max_tokens','n','presence_penalty','frequency_penalty','seed','stop'];
-  const NUMERIC = new Set(['temperature','top_p','max_tokens','n','presence_penalty','frequency_penalty','seed']);
-
   let last = { request: '', response: '', meta: '' };
   let activeTab = 'request';
+
+  const PARAM_IDS = ['model','system','temperature','top_p','max_tokens','n','presence_penalty','frequency_penalty','seed','stop'];
+  const NUMERIC = new Set(['temperature','top_p','max_tokens','n','presence_penalty','frequency_penalty','seed']);
+  const CFG_KEY = 'study-pi.params', UI_KEY = 'study-pi.ui';
 
   const nowTime = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
 
@@ -179,7 +279,6 @@
   function escapeHtml(s) {
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   }
-  /** 轻量 JSON 高亮：不做完整词法分析，够教学用。 */
   function highlightJson(text) {
     return escapeHtml(text)
       .replace(/&quot;([^&]*?)&quot;(\s*:)/g, '<span class="k">"$1"</span>$2')
@@ -205,6 +304,90 @@
     });
   });
 
+  // ---------- 配置：localStorage 读写 ----------
+  function loadConfig() {
+    try { return JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch { return {}; }
+  }
+  function saveConfigToStorage(cfg) {
+    localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+  }
+  /** 生效配置 → 请求 payload（null/空 = 不发送该字段，由上游取默认值） */
+  function collectParams() {
+    const cfg = loadConfig();
+    const payload = {};
+    PARAM_IDS.forEach((name) => {
+      const raw = String(cfg[name] ?? '').trim();
+      if (!raw) return;
+      if (name === 'stop') {
+        const stops = raw.split(',').map((s) => s.trim()).filter(Boolean);
+        if (stops.length) payload.stop = stops;
+        return;
+      }
+      if (NUMERIC.has(name)) {
+        const num = Number(raw);
+        if (!Number.isNaN(num)) payload[name] = num;
+        return;
+      }
+      payload[name] = raw;
+    });
+    return payload;
+  }
+  /** 侧栏底部 + 顶栏徽章的配置摘要 */
+  function renderConfigSummary() {
+    const cfg = loadConfig();
+    const active = PARAM_IDS.filter((n) => String(cfg[n] ?? '').trim());
+    const model = String(cfg.model || '').trim();
+    headModel.textContent = model || '默认模型';
+    $('cfg-summary-text').textContent = active.length
+      ? `已自定义 ${active.length} 项：${active.slice(0, 3).join(', ')}${active.length > 3 ? '…' : ''}`
+      : '默认参数（服务端决定）';
+  }
+  /** 弹窗打开：localStorage → 表单 */
+  function openConfig() {
+    const cfg = loadConfig();
+    PARAM_IDS.forEach((name) => { $('p-' + name).value = String(cfg[name] ?? ''); });
+    overlay.hidden = false;
+  }
+  /** 保存：表单 → localStorage（不保存不生效） */
+  function saveConfig() {
+    const cfg = {};
+    PARAM_IDS.forEach((name) => { cfg[name] = $('p-' + name).value; });
+    saveConfigToStorage(cfg);
+    renderConfigSummary();
+    overlay.hidden = true;
+  }
+  $('btn-config').addEventListener('click', openConfig);
+  $('config-close').addEventListener('click', () => { overlay.hidden = true; });
+  $('config-cancel').addEventListener('click', () => { overlay.hidden = true; });
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.hidden = true; });
+  $('config-save').addEventListener('click', saveConfig);
+  $('config-reset').addEventListener('click', () => {
+    PARAM_IDS.forEach((name) => { $('p-' + name).value = ''; });
+  });
+
+  // ---------- 布局开关：侧栏 / 调试面板 ----------
+  function restoreUi() {
+    try {
+      const ui = JSON.parse(localStorage.getItem(UI_KEY)) || {};
+      if (ui.sideCollapsed) document.body.classList.add('side-collapsed');
+      if (ui.debugOpen === false) debugPanel.hidden = true;
+    } catch { /* 忽略坏数据 */ }
+  }
+  function persistUi() {
+    localStorage.setItem(UI_KEY, JSON.stringify({
+      sideCollapsed: document.body.classList.contains('side-collapsed'),
+      debugOpen: !debugPanel.hidden
+    }));
+  }
+  $('btn-side').addEventListener('click', () => {
+    document.body.classList.toggle('side-collapsed');
+    persistUi();
+  });
+  $('btn-debug').addEventListener('click', () => {
+    debugPanel.hidden = !debugPanel.hidden;
+    persistUi();
+  });
+
   // ---------- 对话气泡 ----------
   function addRow(role, text, pending) {
     const row = document.createElement('div');
@@ -216,7 +399,6 @@
     content.className = 'content';
     content.textContent = text;
 
-    // 思考过程默认隐藏，只有后端返回 reasoningContent 时才出现（默认展开，可收起）
     const thinking = document.createElement('details');
     thinking.className = 'thinking';
     thinking.hidden = true;
@@ -237,7 +419,7 @@
     row.appendChild(bubble);
     messagesEl.appendChild(row);
     messagesEl.scrollTop = messagesEl.scrollHeight;
-    return { row, bubble, content, thinking, summary, thinkingBody, stats, meta };
+    return { row, content, thinking, summary, thinkingBody, stats, meta };
   }
   /** 本次调用摘要：模型是谁、用时多久、花了多少 token、怎么结束的。 */
   function buildStats(data, browserSeconds) {
@@ -273,7 +455,7 @@
     }
     if (reasoning && reasoning.trim()) {
       ref.thinking.hidden = false;
-      ref.thinking.open = true; // 默认展开：学习期先看到思考，再读结论
+      ref.thinking.open = true;
       ref.summary.textContent = `思考过程 · ${reasoning.length} 字（点击收起）`;
       ref.thinkingBody.textContent = reasoning;
     } else {
@@ -284,57 +466,41 @@
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  // ---------- 参数收集 ----------
-  function collectParams() {
-    const payload = {};
-    PARAM_IDS.forEach((name) => {
-      const el = $('p-' + name);
-      const raw = el.value.trim();
-      if (!raw) return;
-      if (name === 'stop') {
-        const stops = raw.split(',').map((s) => s.trim()).filter(Boolean);
-        if (stops.length) payload.stop = stops;
-        return;
-      }
-      if (NUMERIC.has(name)) {
-        const num = Number(raw);
-        if (!Number.isNaN(num)) payload[name] = num;
-        return;
-      }
-      payload[name] = raw;
-    });
-    return payload;
-  }
-  $('reset').addEventListener('click', () => {
-    PARAM_IDS.forEach((name) => { $('p-' + name).value = ''; });
-  });
-
-  // ---------- 会话持久化：历史列表 / 打开 / 新建 ----------
-  async function loadSessionList() {
-    drawer.hidden = false;
-    sessionList.innerHTML = '<div class="drawer-empty">加载中…</div>';
+  // ---------- 会话导航 ----------
+  async function refreshSessions() {
     try {
       const res = await fetch('/api/sessions');
       const sessions = await res.json();
-      if (!sessions.length) {
-        sessionList.innerHTML = '<div class="drawer-empty">还没有历史会话，发第一条消息吧</div>';
-        return;
-      }
-      sessionList.innerHTML = '';
-      for (const s of sessions) {
-        const item = document.createElement('div');
-        item.className = 'sess-item' + (s.id === currentSessionId ? ' sess-active' : '');
-        item.innerHTML = `<div class="sess-title">${escapeHtml(s.title || '(无标题)')}</div>
-          <div class="sess-meta">${s.messageCount} 条 · ${escapeHtml(String(s.updatedAt || '').replace('T', ' ').slice(0, 16))}</div>`;
-        item.addEventListener('click', () => { drawer.hidden = true; openSession(s.id); });
-        sessionList.appendChild(item);
-      }
+      renderSessionList(Array.isArray(sessions) ? sessions : []);
     } catch (err) {
-      sessionList.innerHTML = `<div class="drawer-empty">加载失败：${escapeHtml(err.message)}</div>`;
+      sessList.innerHTML = `<div class="sb-empty">加载失败：${escapeHtml(err.message)}</div>`;
     }
   }
+  function renderSessionList(sessions) {
+    if (!sessions.length) {
+      sessList.innerHTML = '<div class="sb-empty">还没有历史会话<br>发第一条消息吧</div>';
+      return;
+    }
+    sessList.innerHTML = '';
+    for (const s of sessions) {
+      const item = document.createElement('div');
+      item.dataset.sid = s.id;
+      item.className = 'sess-item' + (s.id === currentSessionId ? ' active' : '');
+      item.innerHTML = `<div class="sess-title">${escapeHtml(s.title || '(无标题)')}</div>
+        <div class="sess-meta">${s.messageCount} 条 · ${escapeHtml(String(s.updatedAt || '').replace('T', ' ').slice(0, 16))}</div>`;
+      item.addEventListener('click', () => openSession(s.id, s.title));
+      sessList.appendChild(item);
+    }
+  }
+  function highlightActiveSession() {
+    sessList.querySelectorAll('.sess-item').forEach((el) => el.classList.remove('active'));
+    // 依据 id 找回当前项（refreshSessions 重建 DOM 后也要保持高亮）
+    const items = [...sessList.querySelectorAll('.sess-item')];
+    const target = items.find((el) => el.dataset.sid === currentSessionId);
+    if (target) target.classList.add('active');
+  }
 
-  async function openSession(id) {
+  async function openSession(id, title) {
     try {
       const res = await fetch('/api/sessions/' + id);
       if (!res.ok) {
@@ -345,7 +511,7 @@
       const data = await res.json();
       messagesEl.innerHTML = '';
       currentSessionId = data.sessionId;
-      sidHint.textContent = 'POST /api/chat · 会话 ' + (currentSessionId || '').slice(0, 8);
+      chatTitle.textContent = title || data.title || '会话';
       for (const m of (data.messages || [])) {
         if (m.role === 'user') {
           addRow('user', m.content, false);
@@ -359,6 +525,7 @@
           });
         }
       }
+      highlightActiveSession();
       renderTab();
     } catch (err) {
       addRow('ai', '加载会话失败：' + err.message, false);
@@ -367,26 +534,26 @@
 
   function newSession() {
     currentSessionId = null;
-    sidHint.textContent = 'POST /api/chat · 新会话';
+    chatTitle.textContent = '新对话';
     messagesEl.innerHTML = '';
     last = { request: '', response: '', meta: '' };
     renderTab();
+    highlightActiveSession();
     input.focus();
   }
 
-  $('btn-sessions').addEventListener('click', loadSessionList);
   $('btn-new').addEventListener('click', newSession);
-  $('drawer-close').addEventListener('click', () => { drawer.hidden = true; });
 
   // ---------- 发送 ----------
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  async function send() {
     const message = input.value.trim();
     if (!message || sendBtn.disabled) return;
     input.value = '';
+    input.style.height = 'auto';
     addRow('user', message, false);
     const reply = addRow('ai', '思考中…', true);
     sendBtn.disabled = true;
+    sendBtn.textContent = '发送中…';
 
     const params = collectParams();
     const started = performance.now();
@@ -407,7 +574,7 @@
         last = { request: '', response: '', meta: '<span class="chip bad">请求失败：' + escapeHtml(data.error || '') + '</span>' };
       } else {
         currentSessionId = data.sessionId || currentSessionId;
-        sidHint.textContent = 'POST /api/chat · 会话 ' + (currentSessionId || '').slice(0, 8);
+        if (chatTitle.textContent === '新对话') chatTitle.textContent = message.slice(0, 30);
         updateRow(reply, {
           text: data.reply,
           metaText: nowTime(),
@@ -419,6 +586,7 @@
           response: data.trace ? data.trace.responseBody : '',
           meta: buildMeta(data, elapsed)
         };
+        refreshSessions(); // 新会话/更新时间立即反映到左栏
       }
       renderTab();
     } catch (err) {
@@ -430,8 +598,22 @@
       });
     } finally {
       sendBtn.disabled = false;
+      sendBtn.textContent = '发送';
       input.focus();
     }
+  }
+  sendBtn.addEventListener('click', send);
+
+  // textarea：Enter 发送，Shift+Enter 换行，高度自适应
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  });
+  input.addEventListener('input', () => {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 160) + 'px';
   });
 
   function buildMeta(data, elapsed) {
@@ -457,6 +639,10 @@
       </div>`;
   }
 
+  // ---------- 启动 ----------
+  restoreUi();
+  renderConfigSummary();
+  refreshSessions();
   renderTab();
 })();
 </script>
