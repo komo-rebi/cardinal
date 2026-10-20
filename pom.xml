@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  study-pi Java 复刻版（Spring Boot 化，ADR-0007）
+  Spring Boot 只做 harness（装配/配置/web），llm 等领域包保持纯 POJO（ADR-0003）
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <!-- 本地 .m2 已缓存版本，避免无镜像慢下载 -->
+    <version>3.5.14</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>com.study</groupId>
+  <artifactId>java-agent</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <name>java-agent</name>
+  <description>手写最小 AI 多智能体框架（学习载体），Spring Boot 作 harness</description>
+
+  <properties>
+    <java.version>17</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <dependencies>
+    <!-- web：内嵌 Tomcat + Spring MVC + Jackson（目标 6 对话界面在此演进） -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <!-- jdbc：JdbcTemplate 直写 SQL（不用 JPA：学习期看得见每条 SQL，符合 ADR-0006） -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-jdbc</artifactId>
+    </dependency>
+    <!-- postgresql：会话存储库；版本由 Spring Boot BOM 管理 -->
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <!-- spring-boot:run 会 fork 子 JVM，不继承 .mvn/jvm.config，需显式指定编码，否则中文乱码 -->
+          <jvmArguments>-Dfile.encoding=UTF-8</jvmArguments>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

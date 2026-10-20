@@ -1,0 +1,243 @@
+package com.study.agent.web;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.study.agent.llm.ChatResponse;
+import com.study.agent.llm.LlmCallTrace;
+import com.study.agent.service.ChatService;
+import com.study.agent.store.ChatSessionStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 单轮对话 HTTP 入口：POST /api/chat。
+ *
+ * 【本次目标】学习计划 1-2：接受可选采样参数，并把请求/响应原文回传给界面（ADR-0008）
+ * 【完成标准】{"message":"1+1"} 与 {"message":"1+1","temperature":0.2,"n":2} 都能返回
+ *               reply + usage + finishReason + trace{requestBody,responseBody,httpStatus,elapsedMillis}
+ *
+ * 兼容性：所有新参数均可省略，旧调用 {"message": "..."} 行为不变。
+ */
+@RestController
+public class ChatController {
+
+    private static final Logger log = LoggerFactory.getLogger(ChatController.class);
+    private static final int UPSTREAM_ERROR_STATUS = HttpStatus.BAD_GATEWAY.value();
+
+    private final ChatService chatService;
+    private final ChatSessionStore store;
+    private final ObjectMapper mapper;
+
+    public ChatController(ChatService chatService, ChatSessionStore store, ObjectMapper mapper) {
+        this.chatService = chatService;
+        this.store = store;
+        this.mapper = mapper;
+    }
+
+    /**
+     * HTTP 入参：一次对话请求。只有 message 必填，其余全部可选。
+     *
+     * 三条约定，改代码前先看这里：
+     * 1. null / 空串 = “不发送该字段”，由上游取默认值；不是“发一个 null 过去”。
+     *    链路：界面留空 → 请求 JSON 里没有这个 key → 字段为 null → buildRequestBody 跳过 → 上游用默认值
+     * 2. 用包装类型（Double/Integer）而不是 double/int：基本类型默认 0 会被误读成“用户设了 0”，
+     *    而 temperature=0（最确定）和“没设置”是两种完全不同的语义。
+     * 3. 采样类字段用协议原名接收（@JsonProperty）：Jackson 默认按组件名（topP）匹配 JSON，
+     *    而前端/文档/线上字节都是 top_p，不加注解会静默丢参（已踩过一次）。
+     *
+     * 每个字段的原理与取值范围见 docs/llm参数速查.md。
+     */
+    public record AskRequest(
+            String sessionId,
+            /** 必填：用户这一轮的问题，作为 messages[1]。空白 → 400。 */
+            String message,
+            /** 可选：模型 ID。null/空 → 用 application.yml 的 llm.model。换模型可现场对比能力/价格。 */
+            String model,
+            /** 可选：人设提示词，作为 messages[0] 的 system。null/空 → ChatService.DEFAULT_SYSTEM_PROMPT。 */
+            String systemPrompt,
+            /** 可选 0~2（GLM 为 0~1）：随机性。低=稳定保守，高=发散有创意。null → 上游默认（通常 1）。 */
+            Double temperature,
+            /** 可选 0~1：核采样，只从累计概率前 p 的词里选。一般与 temperature 二选一调，同时调容易失控。 */
+            @JsonProperty("top_p") Double topP,
+            /** 可选：回复 token 上限。撞限 → finish_reason=length。注意推理模型的 reasoning token 也算在内，太小会导致 content 为空。 */
+            @JsonProperty("max_tokens") Integer maxTokens,
+            /** 可选：候选条数。>1 时 choices 有多项、成本 ×n；部分厂商（如 GLM）会直接忽略此参数。 */
+            Integer n,
+            /** 可选：停止词列表（最多 4 个）。命中即停止，且命中的内容不返回。null/空 → 不发送。 */
+            List<String> stop,
+            /** 可选 -2~2：正值抑制“已经出现过的话题”，鼓励模型引入新内容。 */
+            @JsonProperty("presence_penalty") Double presencePenalty,
+            /** 可选 -2~2：正值抑制“出现次数多的词”，降低复读。 */
+            @JsonProperty("frequency_penalty") Double frequencyPenalty,
+            /** 可选：固定后尽量复现同一输出（近似确定性，不保证）。做参数对照实验时用。 */
+            Long seed
+    ) {
+    }
+
+    /** 出参：回复 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文。 */
+    public record AskReply(
+            String sessionId,
+            String reply,
+            String requestedModel,
+            String servedModel,
+            Integer choiceCount,
+            UsageView usage,
+            String finishReason,
+            String reasoningContent,
+            TraceView trace
+    ) {
+    }
+
+    /** 用量视图。reasoningTokens 已包含在 completionTokens 里，缺失为 null。 */
+    public record UsageView(int promptTokens, int completionTokens, int totalTokens, Integer reasoningTokens) {
+    }
+
+    public record TraceView(
+            String url,
+            String requestBody,
+            String responseBody,
+            int httpStatus,
+            long elapsedMillis
+    ) {
+    }
+
+    @PostMapping("/api/chat")
+    public ResponseEntity<Object> ask(@RequestBody AskRequest request) {
+        if (request == null || request.message() == null || request.message().isBlank()) {
+            return ResponseEntity.badRequest().body(new ErrorMessage("message 不能为空"));
+        }
+        try {
+            ChatService.AskResult result = chatService.askInSession(request.message(), toOptions(request), request.sessionId());
+            return ResponseEntity.ok(toReply(result));
+        } catch (RuntimeException e) {
+            // 完整堆栈已由下层日志记录，这里给调用方一个简短原因
+            log.error("[web] /api/chat 处理失败: {}", e.getMessage());
+            return ResponseEntity.status(UPSTREAM_ERROR_STATUS)
+                    .body(new ErrorMessage("LLM 调用失败: " + e.getMessage()));
+        }
+    }
+
+    private static ChatService.AskOptions toOptions(AskRequest request) {
+        return new ChatService.AskOptions(
+                request.model(),
+                request.systemPrompt(),
+                request.temperature(),
+                request.topP(),
+                request.maxTokens(),
+                request.n(),
+                request.stop(),
+                request.presencePenalty(),
+                request.frequencyPenalty(),
+                request.seed());
+    }
+
+    private static AskReply toReply(ChatService.AskResult result) {
+        ChatResponse.TokenUsage usage = result.usage();
+        LlmCallTrace trace = result.trace();
+        return new AskReply(
+                result.sessionId(),
+                result.reply(),
+                result.requestedModel(),
+                result.servedModel(),
+                result.choiceCount(),
+                usage == null ? null : new UsageView(
+                        usage.promptTokens(), usage.completionTokens(), usage.totalTokens(), usage.reasoningTokens()),
+                result.finishReason(),
+                result.reasoningContent(),
+                trace == null ? null : new TraceView(
+                        trace.url(), trace.requestBody(), trace.responseBody(),
+                        trace.httpStatus(), trace.elapsedMillis()));
+    }
+
+    /** 会话列表（侧栏）：按最近更新排序。 */
+    @GetMapping("/api/sessions")
+    public List<ChatSessionStore.SessionView> sessions() {
+        return store.listSessions();
+    }
+
+    /** 会话详情：头部 + 全部消息。字段名与 AskReply 子集对齐，前端同一套渲染逻辑复用。 */
+    @GetMapping("/api/sessions/{id}")
+    public ResponseEntity<Object> session(@PathVariable String id) {
+        ChatSessionStore.SessionDetail detail = store.getSession(id);
+        if (detail == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
+        }
+        List<MessageView> messages = detail.messages().stream().map(this::toMessageView).toList();
+        return ResponseEntity.ok(Map.of(
+                "sessionId", detail.session().id(),
+                "title", detail.session().title(),
+                "createdAt", detail.session().updatedAt().format(FORMATTER),
+                "messages", messages));
+    }
+
+    private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
+
+    /** 历史消息视图：字段名刻意与 AskReply 子集同名，前端不加第二套渲染逻辑。 */
+    public record MessageView(
+            String role,
+            String content,
+            Object params,
+            String reasoningContent,
+            String requestedModel,
+            String servedModel,
+            UsageView usage,
+            String finishReason,
+            TraceView trace,
+            String createdAt
+    ) {
+    }
+
+    private MessageView toMessageView(ChatSessionStore.MessageRow row) {
+        return new MessageView(
+                row.role(),
+                row.content(),
+                parseJson(row.paramsJson()),
+                row.reasoning(),
+                row.requestedModel(),
+                row.servedModel(),
+                row.promptTokens() == null ? null : new UsageView(
+                        row.promptTokens(), row.completionTokens(), row.totalTokens(), row.reasoningTokens()),
+                row.finishReason(),
+                restoreTrace(row.traceJson(), row.elapsedMillis()),
+                row.createdAt().format(FORMATTER));
+    }
+
+    private Object parseJson(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return mapper.readValue(json, Map.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private TraceView restoreTrace(String traceJson, Integer elapsedMillis) {
+        if (traceJson == null || traceJson.isBlank()) {
+            return null;
+        }
+        try {
+            LlmCallTrace trace = mapper.readValue(traceJson, LlmCallTrace.class);
+            return new TraceView(trace.url(), trace.requestBody(), trace.responseBody(),
+                    trace.httpStatus(), elapsedMillis == null ? trace.elapsedMillis() : elapsedMillis);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 错误响应体。 */
+    record ErrorMessage(String error) {
+    }
+}

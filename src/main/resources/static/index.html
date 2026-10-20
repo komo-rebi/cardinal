@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>study-pi 调用解剖实验室</title>
+<!--
+  【本次目标】学习计划 1-2：一次 LLM 调用的入参可改、出参原文可见（ADR-0008）
+  【完成标准】改参数 → 发送 → 同屏看到回复、usage、finish_reason、请求 JSON、响应 JSON、耗时、HTTP 状态
+  【不做】流式（目标 5）、多轮历史（目标 2）
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root { --bd:#e5e7eb; --muted:#6b7280; --pri:#2563eb; }
+  body {
+    font-family: "Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+    background:#f3f4f6; height:100vh; display:flex; overflow:hidden;
+  }
+  /* ---------- 左：对话 ---------- */
+  .chat { flex:1; min-width:360px; display:flex; flex-direction:column; background:#fff; border-right:1px solid var(--bd); }
+  .chat header, .lab header { padding:12px 18px; border-bottom:1px solid var(--bd); font-weight:600; font-size:14px; color:#111827; }
+  .chat header { display:flex; justify-content:space-between; align-items:center; }
+  .hdr-btn { font-size:12px; padding:4px 10px; border:1px solid var(--bd); background:#fff; border-radius:6px; cursor:pointer; color:#374151; margin-left:6px; }
+  .hdr-btn:hover { background:#f3f4f6; }
+  /* 会话抽屉：覆盖在对话栏上方的列表面板 */
+  .chat { position:relative; }
+  .drawer { position:absolute; top:0; left:0; right:0; bottom:0; background:#fff; z-index:5; display:flex; flex-direction:column; }
+  .drawer-head { padding:12px 18px; border-bottom:1px solid var(--bd); font-weight:600; font-size:14px; display:flex; justify-content:space-between; cursor:default; }
+  #drawer-close { cursor:pointer; color:#9ca3af; font-size:18px; line-height:1; }
+  #drawer-close:hover { color:#111827; }
+  .drawer-empty { padding:24px 18px; color:#9ca3af; font-size:13px; }
+  .sess-item { padding:10px 18px; border-bottom:1px solid #f3f4f6; cursor:pointer; }
+  .sess-item:hover { background:#f9fafb; }
+  .sess-title { font-size:13px; color:#111827; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .sess-meta { font-size:11px; color:#9ca3af; margin-top:2px; }
+  .sess-active { background:#eef2ff; }
+  .chat header small, .lab header small { color:var(--muted); font-weight:400; margin-left:8px; }
+  #messages { flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:12px; }
+  .row { display:flex; }
+  .row.user { justify-content:flex-end; }
+  .bubble { max-width:80%; padding:9px 13px; border-radius:10px; line-height:1.6; font-size:13.5px; white-space:pre-wrap; word-break:break-word; }
+  .user .bubble { background:var(--pri); color:#fff; }
+  .ai .bubble { background:#f3f4f6; color:#111827; }
+  .ai.error .bubble { background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; }
+  .pending .bubble { color:var(--muted); font-style:italic; }
+  .meta { font-size:11px; color:#9ca3af; margin-top:4px; }
+  /* 本次调用摘要：模型 / 耗时 / token / 终止原因 */
+  .stats { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .stat { font-size:11px; color:#4b5563; background:#fff; border:1px solid var(--bd); border-radius:6px; padding:2px 7px; }
+  .stat b { color:#111827; font-weight:600; }
+  .stat.warn { background:#fffbeb; border-color:#fde68a; color:#92400e; }
+  .stat.warn b { color:#92400e; }
+  /* 思考过程：原生 details 实现展开/收起，不依赖 JS */
+  .thinking {
+    margin-top:8px; border-left:2px solid #c7d2fe; background:#f8fafc;
+    border-radius:0 6px 6px 0; padding:6px 10px;
+  }
+  .thinking summary { cursor:pointer; font-size:11.5px; color:#4f46e5; user-select:none; outline:none; }
+  .thinking summary:hover { color:#3730a3; }
+  .thinking-body {
+    margin-top:6px; max-height:240px; overflow:auto; border-top:1px dashed #e5e7eb;
+    padding-top:6px; font-size:12.5px; line-height:1.65; color:#6b7280;
+    white-space:pre-wrap; word-break:break-word;
+  }
+  form { display:flex; gap:8px; padding:12px 18px; border-top:1px solid var(--bd); }
+  #input { flex:1; padding:9px 12px; border:1px solid #d1d5db; border-radius:8px; font-size:13.5px; outline:none; }
+  #input:focus { border-color:var(--pri); }
+  #send { padding:9px 20px; border:none; border-radius:8px; background:var(--pri); color:#fff; font-size:13.5px; cursor:pointer; }
+  #send:disabled { background:#93c5fd; cursor:not-allowed; }
+  /* ---------- 右：参数实验室 ---------- */
+  .lab { width:460px; display:flex; flex-direction:column; background:#fff; }
+  .params { padding:14px 16px; border-bottom:1px solid var(--bd); overflow-y:auto; max-height:52%; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; }
+  .field { display:flex; flex-direction:column; gap:3px; }
+  .field.full { grid-column:1 / -1; }
+  .field label { font-size:11.5px; color:var(--muted); }
+  .field label b { color:#374151; font-weight:600; }
+  .field input, .field textarea {
+    padding:6px 9px; border:1px solid #d1d5db; border-radius:6px; font-size:12.5px;
+    font-family:ui-monospace,Consolas,monospace; outline:none;
+  }
+  .field input:focus, .field textarea:focus { border-color:var(--pri); }
+  .field textarea { resize:vertical; min-height:44px; }
+  .hint { grid-column:1 / -1; font-size:11px; color:#9ca3af; }
+  .lab-tools { display:flex; gap:8px; padding:10px 16px; border-bottom:1px solid var(--bd); align-items:center; }
+  .lab-tools button { padding:5px 12px; font-size:12px; border:1px solid #d1d5db; background:#fff; border-radius:6px; cursor:pointer; color:#374151; }
+  .lab-tools button:hover { border-color:var(--pri); color:var(--pri); }
+  .tabs { display:flex; gap:2px; }
+  .tabs button { border-radius:6px 6px 0 0; }
+  .tabs button.active { background:#eff6ff; border-color:var(--pri); color:var(--pri); font-weight:600; }
+  .viewer { flex:1; overflow:auto; padding:12px 16px; font-family:ui-monospace,Consolas,monospace; font-size:12px; line-height:1.55; background:#fbfbfd; }
+  .viewer pre { white-space:pre-wrap; word-break:break-word; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { font-size:11.5px; padding:3px 9px; border-radius:999px; background:#f3f4f6; color:#374151; border:1px solid var(--bd); }
+  .chip b { color:#111827; }
+  .chip.warn { background:#fffbeb; border-color:#fde68a; color:#92400e; }
+  .chip.bad { background:#fef2f2; border-color:#fecaca; color:#b91c1c; }
+  .k { color:#7c3aed; } .s { color:#047857; } .n { color:#b45309; } .lit { color:#2563eb; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 10px; font-size:12px; }
+  .kv .kk { color:var(--muted); }
+</style>
+</head>
+<body>
+<!-- 左：对话 -->
+<main class="chat">
+  <header>
+    <span>study-pi 对话<small id="sid-hint">POST /api/chat</small></span>
+    <span>
+      <button type="button" id="btn-new" class="hdr-btn">＋ 新会话</button>
+      <button type="button" id="btn-sessions" class="hdr-btn">☰ 历史</button>
+    </span>
+  </header>
+  <div id="session-drawer" class="drawer" hidden>
+    <div class="drawer-head">历史会话<span id="drawer-close" title="关闭">×</span></div>
+    <div id="session-list"><div class="drawer-empty">加载中…</div></div>
+  </div>
+  <div id="messages"></div>
+  <form id="form">
+    <input id="input" placeholder="输入问题，回车发送" autocomplete="off" autofocus>
+    <button id="send" type="submit">发送</button>
+  </form>
+</main>
+
+<!-- 右：参数实验室 -->
+<aside class="lab">
+  <header>调用解剖实验室<small>改参数 → 看线上字节</small></header>
+  <div class="params">
+    <div class="grid">
+      <div class="field full">
+        <label><b>model</b>（留空=服务端配置）</label>
+        <input id="p-model" placeholder="如 glm-5.3-flash">
+      </div>
+      <div class="field full">
+        <label><b>system</b>（人设提示词）</label>
+        <textarea id="p-system" placeholder="留空=默认：你是一个简洁的中文技术助手…"></textarea>
+      </div>
+      <div class="field"><label><b>temperature</b> 0~2</label><input id="p-temperature" type="number" step="0.1" placeholder="默认 1"></div>
+      <div class="field"><label><b>top_p</b> 0~1</label><input id="p-top_p" type="number" step="0.05" placeholder="默认 1"></div>
+      <div class="field"><label><b>max_tokens</b></label><input id="p-max_tokens" type="number" step="1" placeholder="默认=模型上限"></div>
+      <div class="field"><label><b>n</b> 候选数</label><input id="p-n" type="number" step="1" placeholder="默认 1"></div>
+      <div class="field"><label><b>presence_penalty</b> -2~2</label><input id="p-presence_penalty" type="number" step="0.1" placeholder="默认 0"></div>
+      <div class="field"><label><b>frequency_penalty</b> -2~2</label><input id="p-frequency_penalty" type="number" step="0.1" placeholder="默认 0"></div>
+      <div class="field"><label><b>seed</b> 近似确定性</label><input id="p-seed" type="number" step="1" placeholder="不传"></div>
+      <div class="field"><label><b>stop</b> 逗号分隔</label><input id="p-stop" placeholder="如 。,###"></div>
+      <div class="hint">留空 = 该字段不发送（由上游取默认值）。完整字段说明见 docs/llm参数速查.md。</div>
+    </div>
+  </div>
+  <div class="lab-tools">
+    <div class="tabs">
+      <button data-tab="request" class="active">请求 JSON</button>
+      <button data-tab="response">响应 JSON</button>
+      <button data-tab="meta">元信息</button>
+    </div>
+    <button id="reset">重置参数</button>
+  </div>
+  <div class="viewer"><pre id="viewer">发送一条消息后，这里显示线上字节。</pre></div>
+</aside>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const messagesEl = $('messages'), form = $('form'), input = $('input'), sendBtn = $('send');
+  const drawer = $('session-drawer'), sessionList = $('session-list'), sidHint = $('sid-hint');
+
+  // 当前会话：null=下一轮消息会新建会话；发过一次后由服务端返回并固定
+  let currentSessionId = null;
+  const viewer = $('viewer');
+  const PARAM_IDS = ['model','system','temperature','top_p','max_tokens','n','presence_penalty','frequency_penalty','seed','stop'];
+  const NUMERIC = new Set(['temperature','top_p','max_tokens','n','presence_penalty','frequency_penalty','seed']);
+
+  let last = { request: '', response: '', meta: '' };
+  let activeTab = 'request';
+
+  const nowTime = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
+
+  // ---------- 渲染工具 ----------
+  function escapeHtml(s) {
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  /** 轻量 JSON 高亮：不做完整词法分析，够教学用。 */
+  function highlightJson(text) {
+    return escapeHtml(text)
+      .replace(/&quot;([^&]*?)&quot;(\s*:)/g, '<span class="k">"$1"</span>$2')
+      .replace(/:\s*&quot;([\s\S]*?)&quot;/g, ': <span class="s">"$1"</span>')
+      .replace(/\b(true|false|null)\b/g, '<span class="lit">$1</span>')
+      .replace(/:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g, ': <span class="n">$1</span>');
+  }
+  function pretty(jsonText) {
+    if (!jsonText) return '';
+    try { return JSON.stringify(JSON.parse(jsonText), null, 2); } catch { return jsonText; }
+  }
+  function renderTab() {
+    if (activeTab === 'meta') { viewer.innerHTML = last.meta || '暂无元信息'; return; }
+    const raw = activeTab === 'request' ? last.request : last.response;
+    viewer.innerHTML = raw ? highlightJson(pretty(raw)) : '暂无数据。';
+  }
+  document.querySelectorAll('.tabs button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tabs button').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      activeTab = btn.dataset.tab;
+      renderTab();
+    });
+  });
+
+  // ---------- 对话气泡 ----------
+  function addRow(role, text, pending) {
+    const row = document.createElement('div');
+    row.className = 'row ' + role + (pending ? ' pending' : '');
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+
+    const content = document.createElement('span');
+    content.className = 'content';
+    content.textContent = text;
+
+    // 思考过程默认隐藏，只有后端返回 reasoningContent 时才出现（默认展开，可收起）
+    const thinking = document.createElement('details');
+    thinking.className = 'thinking';
+    thinking.hidden = true;
+    const summary = document.createElement('summary');
+    const thinkingBody = document.createElement('div');
+    thinkingBody.className = 'thinking-body';
+    thinking.append(summary, thinkingBody);
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = nowTime() + (pending ? ' · 等待中…' : '');
+
+    const stats = document.createElement('div');
+    stats.className = 'stats';
+    stats.hidden = true;
+
+    bubble.append(content, thinking, stats, meta);
+    row.appendChild(bubble);
+    messagesEl.appendChild(row);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    return { row, bubble, content, thinking, summary, thinkingBody, stats, meta };
+  }
+  /** 本次调用摘要：模型是谁、用时多久、花了多少 token、怎么结束的。 */
+  function buildStats(data, browserSeconds) {
+    const u = data.usage || {};
+    const t = data.trace || {};
+    const model = data.servedModel || data.requestedModel || '-';
+    const upstream = t.elapsedMillis != null ? (t.elapsedMillis / 1000).toFixed(2) + 's' : null;
+    const thoughtChars = (data.reasoningContent || '').length;
+    const reasonTok = u.reasoningTokens;
+    return [
+      `<span class="stat">模型 <b>${escapeHtml(model)}</b></span>`,
+      `<span class="stat" title="浏览器侧总耗时 ${browserSeconds}s">耗时 <b>${upstream || browserSeconds + 's'}</b></span>`,
+      u.totalTokens != null
+        ? `<span class="stat" title="输入 / 输出 / 合计">tokens <b>${u.promptTokens}</b> + <b>${u.completionTokens}</b> = <b>${u.totalTokens}</b></span>`
+        : '',
+      (thoughtChars || reasonTok != null)
+        ? `<span class="stat" title="思考 token 已包含在上面的输出 token 里，不是额外一笔">思考 <b>${thoughtChars}</b> 字${reasonTok != null ? ` · <b>${reasonTok}</b> tok` : ''}</span>`
+        : '',
+      data.finishReason
+        ? `<span class="stat ${data.finishReason === 'length' ? 'warn' : ''}">finish <b>${escapeHtml(data.finishReason)}</b></span>`
+        : ''
+    ].join('');
+  }
+  function updateRow(ref, opts) {
+    const { text, metaText, isError, reasoning, stats } = opts;
+    ref.content.textContent = text;
+    ref.meta.textContent = metaText || nowTime();
+    if (stats) {
+      ref.stats.innerHTML = stats;
+      ref.stats.hidden = false;
+    } else {
+      ref.stats.hidden = true;
+    }
+    if (reasoning && reasoning.trim()) {
+      ref.thinking.hidden = false;
+      ref.thinking.open = true; // 默认展开：学习期先看到思考，再读结论
+      ref.summary.textContent = `思考过程 · ${reasoning.length} 字（点击收起）`;
+      ref.thinkingBody.textContent = reasoning;
+    } else {
+      ref.thinking.hidden = true;
+    }
+    ref.row.classList.toggle('error', !!isError);
+    ref.row.classList.remove('pending');
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  // ---------- 参数收集 ----------
+  function collectParams() {
+    const payload = {};
+    PARAM_IDS.forEach((name) => {
+      const el = $('p-' + name);
+      const raw = el.value.trim();
+      if (!raw) return;
+      if (name === 'stop') {
+        const stops = raw.split(',').map((s) => s.trim()).filter(Boolean);
+        if (stops.length) payload.stop = stops;
+        return;
+      }
+      if (NUMERIC.has(name)) {
+        const num = Number(raw);
+        if (!Number.isNaN(num)) payload[name] = num;
+        return;
+      }
+      payload[name] = raw;
+    });
+    return payload;
+  }
+  $('reset').addEventListener('click', () => {
+    PARAM_IDS.forEach((name) => { $('p-' + name).value = ''; });
+  });
+
+  // ---------- 会话持久化：历史列表 / 打开 / 新建 ----------
+  async function loadSessionList() {
+    drawer.hidden = false;
+    sessionList.innerHTML = '<div class="drawer-empty">加载中…</div>';
+    try {
+      const res = await fetch('/api/sessions');
+      const sessions = await res.json();
+      if (!sessions.length) {
+        sessionList.innerHTML = '<div class="drawer-empty">还没有历史会话，发第一条消息吧</div>';
+        return;
+      }
+      sessionList.innerHTML = '';
+      for (const s of sessions) {
+        const item = document.createElement('div');
+        item.className = 'sess-item' + (s.id === currentSessionId ? ' sess-active' : '');
+        item.innerHTML = `<div class="sess-title">${escapeHtml(s.title || '(无标题)')}</div>
+          <div class="sess-meta">${s.messageCount} 条 · ${escapeHtml(String(s.updatedAt || '').replace('T', ' ').slice(0, 16))}</div>`;
+        item.addEventListener('click', () => { drawer.hidden = true; openSession(s.id); });
+        sessionList.appendChild(item);
+      }
+    } catch (err) {
+      sessionList.innerHTML = `<div class="drawer-empty">加载失败：${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function openSession(id) {
+    try {
+      const res = await fetch('/api/sessions/' + id);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        addRow('ai', '加载会话失败：' + (err.error || ('HTTP ' + res.status)), false);
+        return;
+      }
+      const data = await res.json();
+      messagesEl.innerHTML = '';
+      currentSessionId = data.sessionId;
+      sidHint.textContent = 'POST /api/chat · 会话 ' + (currentSessionId || '').slice(0, 8);
+      for (const m of (data.messages || [])) {
+        if (m.role === 'user') {
+          addRow('user', m.content, false);
+        } else {
+          const ref = addRow('ai', '', false);
+          updateRow(ref, {
+            text: m.content,
+            metaText: m.createdAt || '',
+            stats: buildStats(m, '-'),
+            reasoning: m.reasoningContent
+          });
+        }
+      }
+      renderTab();
+    } catch (err) {
+      addRow('ai', '加载会话失败：' + err.message, false);
+    }
+  }
+
+  function newSession() {
+    currentSessionId = null;
+    sidHint.textContent = 'POST /api/chat · 新会话';
+    messagesEl.innerHTML = '';
+    last = { request: '', response: '', meta: '' };
+    renderTab();
+    input.focus();
+  }
+
+  $('btn-sessions').addEventListener('click', loadSessionList);
+  $('btn-new').addEventListener('click', newSession);
+  $('drawer-close').addEventListener('click', () => { drawer.hidden = true; });
+
+  // ---------- 发送 ----------
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const message = input.value.trim();
+    if (!message || sendBtn.disabled) return;
+    input.value = '';
+    addRow('user', message, false);
+    const reply = addRow('ai', '思考中…', true);
+    sendBtn.disabled = true;
+
+    const params = collectParams();
+    const started = performance.now();
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: currentSessionId, message, ...params })
+      });
+      const data = await res.json();
+      const elapsed = ((performance.now() - started) / 1000).toFixed(2);
+      if (!res.ok) {
+        updateRow(reply, {
+          text: '出错了：' + (data.error || ('HTTP ' + res.status)),
+          metaText: nowTime() + ' · ' + elapsed + 's',
+          isError: true
+        });
+        last = { request: '', response: '', meta: '<span class="chip bad">请求失败：' + escapeHtml(data.error || '') + '</span>' };
+      } else {
+        currentSessionId = data.sessionId || currentSessionId;
+        sidHint.textContent = 'POST /api/chat · 会话 ' + (currentSessionId || '').slice(0, 8);
+        updateRow(reply, {
+          text: data.reply,
+          metaText: nowTime(),
+          stats: buildStats(data, elapsed),
+          reasoning: data.reasoningContent
+        });
+        last = {
+          request: data.trace ? data.trace.requestBody : '',
+          response: data.trace ? data.trace.responseBody : '',
+          meta: buildMeta(data, elapsed)
+        };
+      }
+      renderTab();
+    } catch (err) {
+      const elapsed = ((performance.now() - started) / 1000).toFixed(2);
+      updateRow(reply, {
+        text: '网络错误：' + err.message,
+        metaText: nowTime() + ' · ' + elapsed + 's',
+        isError: true
+      });
+    } finally {
+      sendBtn.disabled = false;
+      input.focus();
+    }
+  });
+
+  function buildMeta(data, elapsed) {
+    const u = data.usage;
+    const chips = [
+      `<span class="chip">HTTP <b>${data.trace ? data.trace.httpStatus : '-'}</b></span>`,
+      `<span class="chip">耗时 <b>${data.trace ? data.trace.elapsedMillis : '-'} ms</b>（浏览器侧 ${elapsed}s）</span>`,
+      `<span class="chip ${data.finishReason === 'length' ? 'warn' : ''}">finish_reason <b>${escapeHtml(String(data.finishReason ?? 'null'))}</b></span>`,
+      `<span class="chip">请求模型 <b>${escapeHtml(data.requestedModel || '-')}</b></span>`,
+      `<span class="chip">实际服务 <b>${escapeHtml(data.servedModel || data.requestedModel || '-')}</b></span>`,
+      `<span class="chip">choices <b>${data.choiceCount ?? 1}</b></span>`,
+      u ? `<span class="chip">prompt_tokens <b>${u.promptTokens}</b></span>` : '<span class="chip warn">usage 缺失</span>',
+      u ? `<span class="chip">completion_tokens <b>${u.completionTokens}</b></span>` : '',
+      u ? `<span class="chip">total_tokens <b>${u.totalTokens}</b></span>` : '',
+      data.reasoningContent ? `<span class="chip">思考 <b>${data.reasoningContent.length}</b> 字${data.usage && data.usage.reasoningTokens != null ? ` · <b>${data.usage.reasoningTokens}</b> tok` : ''}</span>` : ''
+    ].join('');
+    const url = data.trace ? escapeHtml(data.trace.url) : '-';
+    return `<div class="chips">${chips}</div>
+      <div class="kv" style="margin-top:10px">
+        <span class="kk">请求地址</span><span>${url}</span>
+        <span class="kk">Agent 侧耗时</span><span>${data.trace ? data.trace.elapsedMillis + ' ms' : '-'}</span>
+        <span class="kk">提示</span><span>响应 JSON 里 choices 可能有 ${data.choiceCount ?? 1} 项，界面气泡只展示第 1 项</span>
+      </div>`;
+  }
+
+  renderTab();
+})();
+</script>
+</body>
+</html>
