@@ -52,9 +52,12 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                 CREATE TABLE IF NOT EXISTS chat_session (
                     id         VARCHAR(36)  PRIMARY KEY,
                     title      VARCHAR(120) NOT NULL,
+                    archived   BOOLEAN      NOT NULL DEFAULT FALSE,
                     created_at TIMESTAMP    NOT NULL,
                     updated_at TIMESTAMP    NOT NULL
                 )""");
+        // 旧表补列：ADD COLUMN IF NOT EXISTS 幂等，新表刚建过列则跳过（不引 Flyway 的最小迁移）
+        jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE");
         jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS chat_message (
                     id                BIGSERIAL    PRIMARY KEY,
@@ -112,22 +115,33 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         touchSession(sessionId);
     }
 
-    /** 会话列表（侧栏用）：按最近更新排序。 */
+    /** 会话列表（含已归档，前端分组渲染）：归档的在后，组内按最近更新排序。 */
     public List<SessionView> listSessions() {
         return jdbc.query("""
-                SELECT s.id, s.title, s.updated_at, COUNT(m.id) AS message_count
+                SELECT s.id, s.title, s.updated_at, s.archived, COUNT(m.id) AS message_count
                 FROM chat_session s LEFT JOIN chat_message m ON m.session_id = s.id
-                GROUP BY s.id, s.title, s.updated_at
-                ORDER BY s.updated_at DESC""",
+                GROUP BY s.id, s.title, s.updated_at, s.archived
+                ORDER BY s.archived ASC, s.updated_at DESC""",
                 (rs, i) -> new SessionView(
                         rs.getString("id"), rs.getString("title"),
-                        rs.getTimestamp("updated_at").toLocalDateTime(), rs.getInt("message_count")));
+                        rs.getTimestamp("updated_at").toLocalDateTime(), rs.getInt("message_count"),
+                        rs.getBoolean("archived")));
+    }
+
+    /** 归档会话（软删除）。返回是否命中。 */
+    public boolean archiveSession(String sessionId) {
+        return jdbc.update("UPDATE chat_session SET archived = TRUE WHERE id = ?", sessionId) > 0;
+    }
+
+    /** 恢复归档会话。返回是否命中。 */
+    public boolean restoreSession(String sessionId) {
+        return jdbc.update("UPDATE chat_session SET archived = FALSE WHERE id = ?", sessionId) > 0;
     }
 
     /** 会话详情：会话信息 + 全部消息（按时间正序）。会话不存在返回 null。 */
     public SessionDetail getSession(String sessionId) {
         List<SessionView> head = jdbc.query(
-                "SELECT id, title, updated_at, 0 AS message_count FROM chat_session WHERE id = ?",
+                "SELECT id, title, updated_at, archived, 0 AS message_count FROM chat_session WHERE id = ?",
                 sessionRowMapper(), sessionId);
         if (head.isEmpty()) {
             return null;
@@ -141,7 +155,8 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
     private RowMapper<SessionView> sessionRowMapper() {
         return (rs, i) -> new SessionView(
                 rs.getString("id"), rs.getString("title"),
-                rs.getTimestamp("updated_at").toLocalDateTime(), rs.getInt("message_count"));
+                rs.getTimestamp("updated_at").toLocalDateTime(), rs.getInt("message_count"),
+                rs.getBoolean("archived"));
     }
 
     private RowMapper<MessageRow> messageRowMapper() {

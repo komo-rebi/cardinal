@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -164,6 +165,22 @@ public class ChatController {
     @GetMapping("/api/sessions")
     public List<ChatSessionRepository.SessionView> sessions() {
         return store.listSessions();
+    }
+
+    /** 归档会话（软删除：侧栏消失，数据保留，可恢复）。 */
+    @DeleteMapping("/api/sessions/{id}")
+    public ResponseEntity<Object> archiveSession(@PathVariable String id) {
+        return store.archiveSession(id)
+                ? ResponseEntity.ok(Map.of("archived", true, "id", id))
+                : ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
+    }
+
+    /** 恢复归档会话。 */
+    @PostMapping("/api/sessions/{id}/restore")
+    public ResponseEntity<Object> restoreSession(@PathVariable String id) {
+        return store.restoreSession(id)
+                ? ResponseEntity.ok(Map.of("archived", false, "id", id))
+                : ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
     }
 
     /** 会话详情：头部 + 全部消息。字段名与 AskReply 子集对齐，前端同一套渲染逻辑复用。 */

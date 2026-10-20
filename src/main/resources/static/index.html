@@ -34,13 +34,28 @@
   #sess-list { flex:1; overflow-y:auto; padding:6px 8px; }
   .sb-empty { padding:18px 10px; color:#9ca3af; font-size:12.5px; text-align:center; }
   .sess-item {
-    padding:8px 10px; border-radius:8px; cursor:pointer; margin-bottom:2px;
+    position:relative; padding:8px 26px 8px 10px; border-radius:8px; cursor:pointer; margin-bottom:2px;
     border-left:3px solid transparent;
   }
   .sess-item:hover { background:#eef1f5; }
   .sess-item.active { background:#e8edfb; border-left-color:var(--pri); }
   .sess-title { font-size:13px; color:#111827; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .sess-meta { font-size:11px; color:#9ca3af; margin-top:2px; }
+  /* hover 才出现的归档/恢复按钮 */
+  .sess-act {
+    position:absolute; right:6px; top:50%; transform:translateY(-50%);
+    border:none; background:transparent; cursor:pointer; font-size:13px; line-height:1;
+    padding:4px; border-radius:5px; visibility:hidden; color:#9ca3af;
+  }
+  .sess-item:hover .sess-act { visibility:visible; }
+  .sess-act:hover { background:#e5e7eb; color:#111827; }
+  /* 已归档折叠区 */
+  .sb-arch-btn {
+    width:100%; padding:7px 10px; border:none; background:transparent; border-radius:8px;
+    font-size:12px; color:#9ca3af; cursor:pointer; text-align:left;
+  }
+  .sb-arch-btn:hover { background:#eef1f5; color:#374151; }
+  .sess-item.archived { opacity:.75; }
   .sb-foot { padding:10px 12px; border-top:1px solid var(--bd); }
   .btn-config {
     width:100%; padding:9px; border:none; border-radius:8px; background:transparent;
@@ -151,6 +166,7 @@
     <button class="btn-new" id="btn-new">＋ 新对话</button>
   </div>
   <div id="sess-list"><div class="sb-empty">加载中…</div></div>
+  <div id="arch-wrap" hidden><button class="sb-arch-btn" id="btn-arch">📦 已归档 <span id="arch-count"></span>（点击展开）</button><div id="arch-list" hidden></div></div>
   <div class="sb-foot">
     <button class="btn-config" id="btn-config">⚙ 模型配置</button>
     <span id="cfg-summary-text" style="display:block;font-size:11px;color:#9ca3af;margin:5px 0 0 26px;">默认参数（服务端决定）</span>
@@ -401,26 +417,69 @@
     }
   }
   function renderSessionList(sessions) {
-    if (!sessions.length) {
-      sessList.innerHTML = '<div class="sb-empty">还没有历史会话<br>发第一条消息吧</div>';
-      return;
-    }
-    sessList.innerHTML = '';
-    for (const s of sessions) {
-      const item = document.createElement('div');
-      item.dataset.sid = s.id;
-      item.className = 'sess-item' + (s.id === currentSessionId ? ' active' : '');
-      item.innerHTML = `<div class="sess-title">${escapeHtml(s.title || '(无标题)')}</div>
-        <div class="sess-meta">${s.messageCount} 条 · ${escapeHtml(String(s.updatedAt || '').replace('T', ' ').slice(0, 16))}</div>`;
-      item.addEventListener('click', () => openSession(s.id, s.title));
-      sessList.appendChild(item);
+    const active = sessions.filter((s) => !s.archived);
+    const archived = sessions.filter((s) => s.archived);
+    renderInto(sessList, active, active.length ? null : '还没有历史会话<br>发第一条消息吧', false);
+    // 已归档折叠区：无归档则整个隐藏
+    $('arch-wrap').hidden = !archived.length;
+    $('arch-count').textContent = archived.length ? `(${archived.length})` : '';
+    if (archived.length) {
+      renderInto($('arch-list'), archived, null, true);
     }
   }
+  /** mode: false=活跃区(hover 归档) true=归档区(hover 恢复) */
+  function renderInto(container, list, emptyText, archivedMode) {
+    container.innerHTML = '';
+    if (!list.length) {
+      if (emptyText) container.innerHTML = `<div class="sb-empty">${emptyText}</div>`;
+      return;
+    }
+    for (const s of list) {
+      const item = document.createElement('div');
+      item.dataset.sid = s.id;
+      item.className = 'sess-item' + (s.archived ? ' archived' : '') + (s.id === currentSessionId ? ' active' : '');
+      item.innerHTML = `<div class="sess-title">${escapeHtml(s.title || '(无标题)')}</div>
+        <div class="sess-meta">${s.messageCount} 条 · ${escapeHtml(String(s.updatedAt || '').replace('T', ' ').slice(0, 16))}</div>
+        <button class="sess-act" title="${archivedMode ? '恢复到列表' : '归档（可恢复）'}">${archivedMode ? '↩' : '📦'}</button>`;
+      item.addEventListener('click', () => openSession(s.id, s.title));
+      item.querySelector('.sess-act').addEventListener('click', (e) => {
+        e.stopPropagation(); // 不触发打开会话
+        archivedMode ? restoreSession(s.id) : archiveSession(s.id);
+      });
+      container.appendChild(item);
+    }
+  }
+
+  async function archiveSession(id) {
+    try {
+      const res = await fetch('/api/sessions/' + id, { method: 'DELETE' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (id === currentSessionId) newSession(); // 归档的是正在看的会话 → 回到新对话
+      refreshSessions();
+    } catch (err) {
+      alert('归档失败：' + err.message);
+    }
+  }
+
+  async function restoreSession(id) {
+    try {
+      const res = await fetch('/api/sessions/' + id + '/restore', { method: 'POST' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      refreshSessions();
+    } catch (err) {
+      alert('恢复失败：' + err.message);
+    }
+  }
+
+  $('btn-arch').addEventListener('click', () => {
+    const list = $('arch-list');
+    list.hidden = !list.hidden;
+  });
   function highlightActiveSession() {
     sessList.querySelectorAll('.sess-item').forEach((el) => el.classList.remove('active'));
+    $('arch-list').querySelectorAll('.sess-item').forEach((el) => el.classList.remove('active'));
     // 依据 id 找回当前项（refreshSessions 重建 DOM 后也要保持高亮）
-    const items = [...sessList.querySelectorAll('.sess-item')];
-    const target = items.find((el) => el.dataset.sid === currentSessionId);
+    const target = [...document.querySelectorAll('.sess-item')].find((el) => el.dataset.sid === currentSessionId);
     if (target) target.classList.add('active');
   }
 

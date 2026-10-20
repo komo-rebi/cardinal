@@ -22,8 +22,14 @@ public interface ChatSessionRepository {
     /** 追加 AI 回复消息（带统计与 trace 原文）。 */
     void appendAssistantMessage(String sessionId, AssistantTurn turn);
 
-    /** 会话列表（侧栏用）：按最近更新排序。 */
+    /** 会话列表（含已归档，前端分组渲染）：按最近更新排序。 */
     List<SessionView> listSessions();
+
+    /** 归档会话（软删除：数据保留，列表隐藏）。返回是否命中（false = 会话不存在）。 */
+    boolean archiveSession(String sessionId);
+
+    /** 恢复归档会话。返回是否命中。 */
+    boolean restoreSession(String sessionId);
 
     /** 会话详情：会话信息 + 全部消息（按时间正序）。会话不存在返回 null。 */
     SessionDetail getSession(String sessionId);
@@ -44,8 +50,8 @@ public interface ChatSessionRepository {
     ) {
     }
 
-    /** 会话列表行。 */
-    record SessionView(String id, String title, java.time.LocalDateTime updatedAt, int messageCount) {
+    /** 会话列表行。archived=true 表示已归档（软删除），列表界面隐藏但数据仍在。 */
+    record SessionView(String id, String title, java.time.LocalDateTime updatedAt, int messageCount, boolean archived) {
     }
 
     /** 消息行。user 行只有 content/paramsJson；assistant 行带统计与 trace。 */
