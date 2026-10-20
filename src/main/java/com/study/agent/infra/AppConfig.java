@@ -1,8 +1,8 @@
 package com.study.agent.infra;
 
-import com.study.agent.llm.ChatClient;
-import com.study.agent.llm.LlmEndpoint;
-import com.study.agent.llm.OpenAiCompatChatClient;
+import com.study.agent.chat.domain.port.ChatClient;
+import com.study.agent.chat.domain.model.LlmEndpoint;
+import com.study.agent.chat.adapter.llm.OpenAiCompatChatClient;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;

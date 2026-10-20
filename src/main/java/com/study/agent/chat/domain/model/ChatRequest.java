@@ -1,4 +1,4 @@
-package com.study.agent.llm;
+package com.study.agent.chat.domain.model;
 
 import java.util.List;
 

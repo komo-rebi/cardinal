@@ -1,4 +1,4 @@
-package com.study.agent.store;
+package com.study.agent.chat.adapter.persistence;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -8,12 +8,17 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
 
+import com.study.agent.chat.domain.port.ChatSessionRepository;
+import com.study.agent.chat.domain.port.ChatSessionRepository.AssistantTurn;
+import com.study.agent.chat.domain.port.ChatSessionRepository.MessageRow;
+import com.study.agent.chat.domain.port.ChatSessionRepository.SessionDetail;
+import com.study.agent.chat.domain.port.ChatSessionRepository.SessionView;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * 会话持久化存储（PostgreSQL，JdbcTemplate 直写 SQL）。
+ * 仓储适配器：ChatSessionRepository Port 的 PostgreSQL 实现（chat 上下文 · 基础设施层）。
  *
  * 【设计决策】
  * - 为什么 JDBC 不用 JPA：学习期要看见每条 SQL 在干什么（同 ADR-0006 的理念）
@@ -23,13 +28,11 @@ import java.util.UUID;
  *   大 JSON（参数快照 / trace 原文）整块存 TEXT，不解析不索引
  * - 表结构用 CREATE TABLE IF NOT EXISTS 自动建：学习项目不引 Flyway，避免迁移工具的学习成本
  *
- * 【本次目标】聊天记录落库 + 历史会话可查（用户需求：刷新不丢、能看历史）
- * 【完成标准】POST /api/chat 落库；GET /api/sessions 列表；GET /api/sessions/{id} 详情；重启后仍在
  */
 @Component
-public class ChatSessionStore {
+public class PostgresChatSessionRepository implements ChatSessionRepository {
 
-    private static final Logger log = LoggerFactory.getLogger(ChatSessionStore.class);
+    private static final Logger log = LoggerFactory.getLogger(PostgresChatSessionRepository.class);
 
     private static final String ROLE_USER = "user";
     private static final String ROLE_ASSISTANT = "assistant";
@@ -37,7 +40,7 @@ public class ChatSessionStore {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
 
-    public ChatSessionStore(JdbcTemplate jdbc, ObjectMapper mapper) {
+    public PostgresChatSessionRepository(JdbcTemplate jdbc, ObjectMapper mapper) {
         this.jdbc = jdbc;
         this.mapper = mapper;
     }
@@ -171,49 +174,5 @@ public class ChatSessionStore {
     private static String truncateTitle(String question) {
         String q = question == null ? "" : question.strip();
         return q.length() <= 30 ? q : q.substring(0, 30);
-    }
-
-    /** 会话列表行。 */
-    public record SessionView(String id, String title, LocalDateTime updatedAt, int messageCount) {
-    }
-
-    /** 消息行。user 行只有 content/paramsJson；assistant 行带统计与 trace。 */
-    public record MessageRow(
-            long id,
-            String role,
-            String content,
-            String paramsJson,
-            String reasoning,
-            String requestedModel,
-            String servedModel,
-            Integer promptTokens,
-            Integer completionTokens,
-            Integer totalTokens,
-            Integer reasoningTokens,
-            String finishReason,
-            Integer elapsedMillis,
-            String traceJson,
-            LocalDateTime createdAt
-    ) {
-    }
-
-    /** 会话详情：头部 + 消息。 */
-    public record SessionDetail(SessionView session, List<MessageRow> messages) {
-    }
-
-    /** AI 回复入库的入参（由 ChatService 组装，store 不依赖领域类型）。 */
-    public record AssistantTurn(
-            String content,
-            String reasoning,
-            String requestedModel,
-            String servedModel,
-            Integer promptTokens,
-            Integer completionTokens,
-            Integer totalTokens,
-            Integer reasoningTokens,
-            String finishReason,
-            Integer elapsedMillis,
-            String traceJson
-    ) {
     }
 }

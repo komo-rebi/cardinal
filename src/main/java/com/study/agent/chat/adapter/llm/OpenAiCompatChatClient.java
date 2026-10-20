@@ -1,8 +1,14 @@
-package com.study.agent.llm;
+package com.study.agent.chat.adapter.llm;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.study.agent.chat.domain.model.ChatMessage;
+import com.study.agent.chat.domain.model.ChatRequest;
+import com.study.agent.chat.domain.model.ChatResponse;
+import com.study.agent.chat.domain.model.LlmCallTrace;
+import com.study.agent.chat.domain.model.LlmEndpoint;
+import com.study.agent.chat.domain.port.ChatClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

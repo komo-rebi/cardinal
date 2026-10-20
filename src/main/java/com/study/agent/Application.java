@@ -2,7 +2,7 @@ package com.study.agent;
 
 import com.study.agent.infra.DotEnv;
 import com.study.agent.infra.PortCleaner;
-import com.study.agent.service.ChatService;
+import com.study.agent.chat.application.ChatAppService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.SpringApplication;
@@ -46,7 +46,7 @@ public class Application {
         if (!question.isEmpty()) {
             try {
                 // ask 现在返回完整结果（reply/usage/finishReason/trace），CLI 只取文本
-                String reply = context.getBean(ChatService.class).ask(question).reply();
+                String reply = context.getBean(ChatAppService.class).ask(question).reply();
                 System.out.println("AI> " + reply);
             } catch (RuntimeException e) {
                 log.error("[cli] 一次性问答失败", e);

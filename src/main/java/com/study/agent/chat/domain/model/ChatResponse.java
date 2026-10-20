@@ -1,4 +1,4 @@
-package com.study.agent.llm;
+package com.study.agent.chat.domain.model;
 
 /**
  * 领域值对象：一次补全响应。对应 design.md 的 ChatResponse 契约。

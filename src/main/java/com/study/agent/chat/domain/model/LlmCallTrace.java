@@ -1,4 +1,4 @@
-package com.study.agent.llm;
+package com.study.agent.chat.domain.model;
 
 /**
  * 值对象：一次 LLM 调用的"协议原文"记录（ADR-0008）。

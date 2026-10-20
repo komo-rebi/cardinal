@@ -1,11 +1,11 @@
-package com.study.agent.web;
+package com.study.agent.interfaces;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.study.agent.llm.ChatResponse;
-import com.study.agent.llm.LlmCallTrace;
-import com.study.agent.service.ChatService;
-import com.study.agent.store.ChatSessionStore;
+import com.study.agent.chat.domain.model.ChatResponse;
+import com.study.agent.chat.domain.model.LlmCallTrace;
+import com.study.agent.chat.application.ChatAppService;
+import com.study.agent.chat.domain.port.ChatSessionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -35,11 +35,11 @@ public class ChatController {
     private static final Logger log = LoggerFactory.getLogger(ChatController.class);
     private static final int UPSTREAM_ERROR_STATUS = HttpStatus.BAD_GATEWAY.value();
 
-    private final ChatService chatService;
-    private final ChatSessionStore store;
+    private final ChatAppService chatService;
+    private final ChatSessionRepository store;
     private final ObjectMapper mapper;
 
-    public ChatController(ChatService chatService, ChatSessionStore store, ObjectMapper mapper) {
+    public ChatController(ChatAppService chatService, ChatSessionRepository store, ObjectMapper mapper) {
         this.chatService = chatService;
         this.store = store;
         this.mapper = mapper;
@@ -64,7 +64,7 @@ public class ChatController {
             String message,
             /** 可选：模型 ID。null/空 → 用 application.yml 的 llm.model。换模型可现场对比能力/价格。 */
             String model,
-            /** 可选：人设提示词，作为 messages[0] 的 system。null/空 → ChatService.DEFAULT_SYSTEM_PROMPT。 */
+            /** 可选：人设提示词，作为 messages[0] 的 system。null/空 → ChatAppService.DEFAULT_SYSTEM_PROMPT。 */
             String systemPrompt,
             /** 可选 0~2（GLM 为 0~1）：随机性。低=稳定保守，高=发散有创意。null → 上游默认（通常 1）。 */
             Double temperature,
@@ -118,7 +118,7 @@ public class ChatController {
             return ResponseEntity.badRequest().body(new ErrorMessage("message 不能为空"));
         }
         try {
-            ChatService.AskResult result = chatService.askInSession(request.message(), toOptions(request), request.sessionId());
+            ChatAppService.AskResult result = chatService.askInSession(request.message(), toOptions(request), request.sessionId());
             return ResponseEntity.ok(toReply(result));
         } catch (RuntimeException e) {
             // 完整堆栈已由下层日志记录，这里给调用方一个简短原因
@@ -128,8 +128,8 @@ public class ChatController {
         }
     }
 
-    private static ChatService.AskOptions toOptions(AskRequest request) {
-        return new ChatService.AskOptions(
+    private static ChatAppService.AskOptions toOptions(AskRequest request) {
+        return new ChatAppService.AskOptions(
                 request.model(),
                 request.systemPrompt(),
                 request.temperature(),
@@ -142,7 +142,7 @@ public class ChatController {
                 request.seed());
     }
 
-    private static AskReply toReply(ChatService.AskResult result) {
+    private static AskReply toReply(ChatAppService.AskResult result) {
         ChatResponse.TokenUsage usage = result.usage();
         LlmCallTrace trace = result.trace();
         return new AskReply(
@@ -162,14 +162,14 @@ public class ChatController {
 
     /** 会话列表（侧栏）：按最近更新排序。 */
     @GetMapping("/api/sessions")
-    public List<ChatSessionStore.SessionView> sessions() {
+    public List<ChatSessionRepository.SessionView> sessions() {
         return store.listSessions();
     }
 
     /** 会话详情：头部 + 全部消息。字段名与 AskReply 子集对齐，前端同一套渲染逻辑复用。 */
     @GetMapping("/api/sessions/{id}")
     public ResponseEntity<Object> session(@PathVariable String id) {
-        ChatSessionStore.SessionDetail detail = store.getSession(id);
+        ChatSessionRepository.SessionDetail detail = store.getSession(id);
         if (detail == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
         }
@@ -198,7 +198,7 @@ public class ChatController {
     ) {
     }
 
-    private MessageView toMessageView(ChatSessionStore.MessageRow row) {
+    private MessageView toMessageView(ChatSessionRepository.MessageRow row) {
         return new MessageView(
                 row.role(),
                 row.content(),

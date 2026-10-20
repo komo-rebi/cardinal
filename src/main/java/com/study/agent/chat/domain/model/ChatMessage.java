@@ -1,4 +1,4 @@
-package com.study.agent.llm;
+package com.study.agent.chat.domain.model;
 
 /**
  * 领域值对象：一条聊天消息（role + content）。

@@ -1,4 +1,4 @@
-package com.study.agent.llm;
+package com.study.agent.chat.domain.model;
 
 /**
  * 领域值对象：LLM 端点连接配置（不含 model —— model 是请求级参数，见 ChatRequest）。

@@ -1,12 +1,12 @@
-package com.study.agent.service;
+package com.study.agent.chat.application;
 
 import com.study.agent.infra.LlmProperties;
-import com.study.agent.llm.ChatClient;
-import com.study.agent.llm.ChatMessage;
-import com.study.agent.llm.ChatRequest;
-import com.study.agent.llm.ChatResponse;
-import com.study.agent.llm.LlmCallTrace;
-import com.study.agent.store.ChatSessionStore;
+import com.study.agent.chat.domain.port.ChatClient;
+import com.study.agent.chat.domain.model.ChatMessage;
+import com.study.agent.chat.domain.model.ChatRequest;
+import com.study.agent.chat.domain.model.ChatResponse;
+import com.study.agent.chat.domain.model.LlmCallTrace;
+import com.study.agent.chat.domain.port.ChatSessionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -21,20 +21,20 @@ import java.util.List;
  * 【里程碑】需求.md 目标 1「单轮对话」；目标 8 时本类演进为 agent loop。
  */
 @Service
-public class ChatService {
+public class ChatAppService {
 
-    private static final Logger log = LoggerFactory.getLogger(ChatService.class);
+    private static final Logger log = LoggerFactory.getLogger(ChatAppService.class);
 
     // ---- 常量（消灭魔法值）：改这里即可验证"system prompt 改变人设"的完成标准 ----
     public static final String DEFAULT_SYSTEM_PROMPT = "你是一个简洁的中文技术助手，每次回答不超过三句话。";
 
     private final ChatClient chatClient; // 只依赖 Port，不依赖实现
     private final LlmProperties properties;
-    private final ChatSessionStore store;
+    private final ChatSessionRepository store;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
 
-    public ChatService(ChatClient chatClient, LlmProperties properties,
-                       ChatSessionStore store, com.fasterxml.jackson.databind.ObjectMapper mapper) {
+    public ChatAppService(ChatClient chatClient, LlmProperties properties,
+                       ChatSessionRepository store, com.fasterxml.jackson.databind.ObjectMapper mapper) {
         this.chatClient = chatClient;
         this.properties = properties;
         this.store = store;
@@ -43,7 +43,7 @@ public class ChatService {
 
     /**
      * 可调参数（null 表示用默认：模型/人设取配置，采样参数不传给上游）。
-     * 与 {@link com.study.agent.web.ChatController.AskRequest} 字段一一对应，含义见那里的逐字段注释。
+     * 与 {@link com.study.agent.interfaces.ChatController.AskRequest} 字段一一对应，含义见那里的逐字段注释。
      * 单独建模而不是直接塞 10 个方法参数，避免签名爆炸。
      */
     public record AskOptions(
@@ -160,7 +160,7 @@ public class ChatService {
     private void saveAssistantTurn(String sessionId, AskResult result) {
         try {
             ChatResponse.TokenUsage u = result.usage();
-            store.appendAssistantMessage(sessionId, new ChatSessionStore.AssistantTurn(
+            store.appendAssistantMessage(sessionId, new ChatSessionRepository.AssistantTurn(
                     result.reply(),
                     result.reasoningContent(),
                     result.requestedModel(),
