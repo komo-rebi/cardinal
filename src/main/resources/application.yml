@@ -7,9 +7,9 @@ spring:
   application:
     name: java-agent
   datasource:
-    # 会话存储库（docker 容器 study-pg，本地学习用）。连接值在 .env 里：DB_URL/DB_USERNAME/DB_PASSWORD
-    url: ${DB_URL:jdbc:postgresql://localhost:5434/study_agent}
-    username: ${DB_USERNAME:postgres}
+    # 会话存储库（local-infra 共享栈 postgres:5432，库 study_agent，账号 study）。连接值在 .env 里：DB_URL/DB_USERNAME/DB_PASSWORD
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/study_agent}
+    username: ${DB_USERNAME:study}
     password: ${DB_PASSWORD:study123}
     # 学习项目不需要连接池调优，默认即可；驱动由 url 自动探测
 

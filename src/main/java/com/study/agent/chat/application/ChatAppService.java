@@ -1,7 +1,9 @@
 package com.study.agent.chat.application;
 
 import com.study.agent.infra.LlmProperties;
+import com.study.agent.chat.domain.port.AgentRepository;
 import com.study.agent.chat.domain.port.ChatClient;
+import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.model.ChatMessage;
 import com.study.agent.chat.domain.model.ChatRequest;
 import com.study.agent.chat.domain.model.ChatResponse;
@@ -11,33 +13,46 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 单轮对话服务：组装消息（system 设人设 + user 放问题）→ 调 ChatClient Port → 返回完整结果。
+ * 多轮对话服务：载入历史（messages 累积机制）→ 组装 [system + 历史 + 本轮 user] → 调 ChatClient Port。
  *
- * 【本次目标】学习计划 1-2：允许上层覆盖采样参数，并把 trace/usage/finishReason 带出去（ADR-0008）
- * 【完成标准】界面改参数后，实际请求体随之变化（见 OpenAiCompatChatClient 日志）
- * 【里程碑】需求.md 目标 1「单轮对话」；目标 8 时本类演进为 agent loop。
+ * 【本次目标】学习计划 2「多轮对话」：库里存的历史不再只是“展示用”，每轮调 LLM 前拼进 messages 数组，
+ * 让模型记住前文（LLM 无状态，“记忆” = 每次把历史重新发给它）
+ * 【完成标准】同一 sessionId 下先说“我叫 X”，再问“我叫什么”，模型能答对（看 trace.requestBody 里的 messages）
+ * 【上下文管理】超长历史按条数截断（滑动窗口），token 级截断/摘要压缩是目标 4 的内容
+ * 【里程碑】需求.md 目标 8 时本类演进为 agent loop。
  */
 @Service
 public class ChatAppService {
 
     private static final Logger log = LoggerFactory.getLogger(ChatAppService.class);
 
-    // ---- 常量（消灭魔法值）：改这里即可验证"system prompt 改变人设"的完成标准 ----
-    public static final String DEFAULT_SYSTEM_PROMPT = "你是一个简洁的中文技术助手，每次回答不超过三句话。";
+    // ---- 常量说明：人设的真值唯一来源是库里的 agent 表（数据与代码分离）----
+    // 默认人设常量在 ChatSessionRepository（仅作启动 seed 与兜底）；改人设 = 改库，不再改代码。
+
+    /**
+     * 历史上限（条数，滑动窗口）：超过就丢最老的。
+     * 20 条 ≈ 10 轮问答，短对话远够用且不会撞上下文窗口；
+     * 为什么不用 token 数精确截断：要先知道每条消息的 token 数（现在没存），目标是 4 的活。
+     */
+    public static final int HISTORY_MAX_MESSAGES = 20;
 
     private final ChatClient chatClient; // 只依赖 Port，不依赖实现
     private final LlmProperties properties;
     private final ChatSessionRepository store;
+    private final AgentRepository agents;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
 
     public ChatAppService(ChatClient chatClient, LlmProperties properties,
-                       ChatSessionRepository store, com.fasterxml.jackson.databind.ObjectMapper mapper) {
+                       ChatSessionRepository store, AgentRepository agents,
+                       com.fasterxml.jackson.databind.ObjectMapper mapper) {
         this.chatClient = chatClient;
         this.properties = properties;
         this.store = store;
+        this.agents = agents;
         this.mapper = mapper;
     }
 
@@ -49,6 +64,8 @@ public class ChatAppService {
     public record AskOptions(
             String model,
             String systemPrompt,
+            /** 可选：会话绑定的 agent。新会话创建时绑定；续轮若与当前不同则触发切换（切换留痕，相同则幂等跳过）。 */
+            String agentId,
             Double temperature,
             Double topP,
             Integer maxTokens,
@@ -60,11 +77,11 @@ public class ChatAppService {
     ) {
         /** 全部默认：等价于旧版 ask(message) 的行为。 */
         public static AskOptions defaults() {
-            return new AskOptions(null, null, null, null, null, null, null, null, null, null);
+            return new AskOptions(null, null, null, null, null, null, null, null, null, null, null);
         }
     }
 
-    /** 一次提问的完整结果：文本 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文。 */
+    /** 一次提问的完整结果：文本 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文 + 会话生效人设与 agent。 */
     public record AskResult(
             String sessionId,
             String reply,
@@ -74,38 +91,66 @@ public class ChatAppService {
             ChatResponse.TokenUsage usage,
             String finishReason,
             String reasoningContent,
-            LlmCallTrace trace
+            LlmCallTrace trace,
+            String systemPrompt,
+            String agentId,
+            String agentName
     ) {
     }
 
-    /** 旧签名保留：一次性调用，不入库（CLI 模式用）。 */
-    public AskResult ask(String userInput) {
-        return doAsk(userInput, AskOptions.defaults());
+    /** 切换 agent 的结果。event = 留痕文案（null 表示幂等跳过，未发生切换）。 */
+    public record AgentSwitchResult(
+            String sessionId,
+            String agentId,
+            String agentName,
+            String systemPrompt,
+            String event
+    ) {
     }
 
-    /** 不入库的单次调用（保留旧签名）。 */
+    /** 旧签名保留：一次性调用，不入库（CLI 模式用）；人设取内置默认 agent。 */
+    public AskResult ask(String userInput) {
+        return doAsk(userInput, AskOptions.defaults(), List.of(), store.findDefaultSystemPrompt());
+    }
+
+    /** 不入库的单次调用（保留旧签名，等价于无历史的多轮调用）；人设取内置默认 agent。 */
     public AskResult ask(String userInput, AskOptions options) {
-        return doAsk(userInput, options);
+        return doAsk(userInput, options, List.of(), store.findDefaultSystemPrompt());
     }
 
     /**
      * 入库的会话式调用（Web 用）：sessionId 空 → 新建会话（标题=首句）。
+     * 多轮流程：取历史（在落库本轮之前取，历史才是纯“之前轮次”）→ 落库本轮 → 带历史调 LLM → 回复入库。
      * 与 {@link #doAsk} 分开：CLI 一次性问答不应在数据库留会话。
      * 保存失败不挼住对话：回复照常返回，错误进日志（存储故障不该让消息丢在界面上）。
      */
     public AskResult askInSession(String userInput, AskOptions options, String sessionId) {
-        String sid = sessionId == null || sessionId.isBlank()
-                ? store.createSession(userInput)
+        boolean newSession = sessionId == null || sessionId.isBlank();
+        String sid = newSession
+                ? store.createSession(userInput, options.agentId(), options.systemPrompt())
                 : sessionId;
+        // 续轮可切 agent（DSH agentPreset.select 语义）：请求带 agentId 且与当前不同 → 重组并留痕，相同则幂等跳过
+        if (!newSession && !isBlank(options.agentId())) {
+            switchAgent(sid, options.agentId());
+        }
         log.info("[chat] 提问: {}, 参数: model={}, temperature={}, topP={}, maxTokens={}, n={}, stop={}, seed={}",
                 userInput, options.model(), options.temperature(), options.topP(), options.maxTokens(), options.n(),
                 options.stop(), options.seed());
+
+        // 顺序关键：先取历史再落库本轮消息。若反过来，本轮问题会同时出现在历史尾部和 user 消息里，重复发给模型
+        List<ChatMessage> history = loadHistory(sid);
+        // 生效人设每轮实时组装（会话覆盖 > agent 模板）：agent 改模板或会话换 agent，下一轮立即生效
+        ChatSessionRepository.AgentBinding binding = store.findBinding(sid);
+        String systemPrompt = binding == null ? null : binding.systemPrompt();
+        if (systemPrompt == null || systemPrompt.isBlank()) {
+            systemPrompt = ChatSessionRepository.DEFAULT_SYSTEM_PROMPT; // 会话行缺失时的最后防线
+        }
         try {
             store.appendUserMessage(sid, userInput, options);
         } catch (Exception e) {
             log.error("[store] 保存用户消息失败 sessionId={}", sid, e);
         }
-        AskResult result = doAsk(userInput, options);
+        AskResult result = doAsk(userInput, options, history, systemPrompt);
         saveAssistantTurn(sid, result);
         return new AskResult(
                 sid,
@@ -116,20 +161,69 @@ public class ChatAppService {
                 result.usage(),
                 result.finishReason(),
                 result.reasoningContent(),
-                result.trace());
+                result.trace(),
+                systemPrompt,
+                binding == null ? null : binding.agentId(),
+                binding == null ? null : binding.agentName());
     }
 
-    /** 纯调用：不碰存储。返回的 AskResult.sessionId 恒为 null。 */
-    private AskResult doAsk(String userInput, AskOptions options) {
+    /**
+     * 中途切换会话的 agent（DSH agentPreset.select 的应用层编排）：
+     * 校验双方存在 → 改引用（历史不动，下一轮按新 agent 实时组装）→ 事件消息留痕。
+     * 幂等：目标与当前相同则不动不留痕（event 返回 null）。
+     * 会话不存在 / agent 不存在抛 {@link java.util.NoSuchElementException}，由接口层转 404。
+     */
+    public AgentSwitchResult switchAgent(String sessionId, String agentId) {
+        if (isBlank(agentId)) {
+            throw new IllegalArgumentException("agentId 不能为空");
+        }
+        String targetId = agentId.strip();
+        AgentRepository.AgentView target = agents.get(targetId);
+        if (target == null) {
+            throw new java.util.NoSuchElementException("agent 不存在: " + targetId);
+        }
+        ChatSessionRepository.AgentBinding current = store.findBinding(sessionId);
+        if (current == null) {
+            throw new java.util.NoSuchElementException("会话不存在: " + sessionId);
+        }
+        if (targetId.equals(current.agentId())) {
+            return new AgentSwitchResult(sessionId, current.agentId(), current.agentName(),
+                    current.systemPrompt(), null); // 幂等：已是该 agent
+        }
+        if (!store.switchAgent(sessionId, targetId)) {
+            throw new java.util.NoSuchElementException("会话不存在: " + sessionId);
+        }
+        String event = "切换 Agent：" + current.agentName() + " → " + target.name();
+        store.appendEventMessage(sessionId, event, toJsonSafe(java.util.Map.of(
+                "type", "agent_switch",
+                "fromAgentId", String.valueOf(current.agentId()),
+                "toAgentId", targetId)));
+        log.info("[chat] 切换 agent sessionId={} {} -> {}", sessionId, current.agentId(), targetId);
+        // 切换时清了会话级覆盖，新政效人设即新 agent 的模板
+        return new AgentSwitchResult(sessionId, targetId, target.name(), target.systemPrompt(), event);
+    }
+
+    /**
+     * 纯调用：不碰存储。history 为该会话的历史消息（不含本轮，正序）；
+     * systemPrompt 由调用方解析好（库里读），这里只负责拼装发送。
+     * 返回的 AskResult.sessionId 恒为 null。
+     */
+    private AskResult doAsk(String userInput, AskOptions options, List<ChatMessage> history, String systemPrompt) {
         String model = isBlank(options.model()) ? properties.model() : options.model();
-        String systemPrompt = isBlank(options.systemPrompt()) ? DEFAULT_SYSTEM_PROMPT : options.systemPrompt();
         log.info("[chat] 提问: {}, 参数: model={}, temperature={}, topP={}, maxTokens={}, n={}, stop={}, seed={}",
                 userInput, model, options.temperature(), options.topP(), options.maxTokens(), options.n(),
                 options.stop(), options.seed());
 
+        // 多轮上下文组装（messages 累积机制的全部秘密）：system(人设) + 历史(之前轮次) + user(本轮提问)
+        // system 不入库、每轮现拼 → 中途换人设，下一轮立即生效（历史里永远没有 system）
+        List<ChatMessage> messages = new ArrayList<>();
+        messages.add(ChatMessage.system(systemPrompt));
+        messages.addAll(history);
+        messages.add(ChatMessage.user(userInput));
+
         ChatRequest request = new ChatRequest(
                 model,
-                List.of(ChatMessage.system(systemPrompt), ChatMessage.user(userInput)),
+                messages,
                 options.temperature(),
                 options.maxTokens(),
                 options.topP(),
@@ -153,7 +247,40 @@ public class ChatAppService {
                 response.usage(),
                 response.finishReason(),
                 response.reasoningContent(),
-                response.trace());
+                response.trace(),
+                null,
+                null,
+                null);
+    }
+
+    /**
+     * 载入会话历史并映射为 ChatMessage（多轮上下文）。
+     *
+     * 只取 role+content：reasoning 是给人看的思考过程，trace 是给排查用的协议原文，
+     * 模型下一轮只需要对话文本（推理模型厂商也不建议把 reasoning_content 回传）。
+     * 载入失败退化为单轮对话：少带历史不该让本轮问答直接失败。
+     */
+    private List<ChatMessage> loadHistory(String sessionId) {
+        List<ChatSessionRepository.HistoryMessage> rows;
+        try {
+            rows = store.findRecentMessages(sessionId, HISTORY_MAX_MESSAGES);
+        } catch (Exception e) {
+            log.error("[store] 载入历史失败，本轮退化为单轮对话 sessionId={}", sessionId, e);
+            return List.of();
+        }
+        List<ChatMessage> messages = new ArrayList<>();
+        for (ChatSessionRepository.HistoryMessage row : rows) {
+            // 库里只写入 user/assistant 两种角色；event 是操作留痕（如切换 agent），刻意不进模型上下文；
+            // 其余未知角色按脏数据处理：跳过而不是让对话挂掉
+            switch (row.role()) {
+                case "user" -> messages.add(ChatMessage.user(row.content()));
+                case "assistant" -> messages.add(ChatMessage.assistant(row.content()));
+                case "event" -> { /* 操作留痕不进上下文（findRecentMessages 已排除，这里双保险） */ }
+                default -> log.warn("[chat] 跳过未知角色的历史消息 role={}", row.role());
+            }
+        }
+        log.info("[chat] 载入历史 {} 条（上限 {} 条）", messages.size(), HISTORY_MAX_MESSAGES);
+        return messages;
     }
 
     /** AI 回复入库；失败只记日志，不影响返回。 */

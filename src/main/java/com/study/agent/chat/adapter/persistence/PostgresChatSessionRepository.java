@@ -10,7 +10,12 @@ import org.springframework.stereotype.Component;
 
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.port.ChatSessionRepository.AssistantTurn;
+import com.study.agent.chat.domain.port.ChatSessionRepository.HistoryMessage;
 import com.study.agent.chat.domain.port.ChatSessionRepository.MessageRow;
+
+import static com.study.agent.chat.domain.port.ChatSessionRepository.DEFAULT_AGENT_ID;
+import static com.study.agent.chat.domain.port.ChatSessionRepository.DEFAULT_AGENT_NAME;
+import static com.study.agent.chat.domain.port.ChatSessionRepository.DEFAULT_SYSTEM_PROMPT;
 import com.study.agent.chat.domain.port.ChatSessionRepository.SessionDetail;
 import com.study.agent.chat.domain.port.ChatSessionRepository.SessionView;
 import java.time.LocalDateTime;
@@ -36,6 +41,7 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
 
     private static final String ROLE_USER = "user";
     private static final String ROLE_ASSISTANT = "assistant";
+    private static final String ROLE_EVENT = "event";
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -48,6 +54,20 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
     /** 启动时自动建表：幂等，已存在则跳过。 */
     @PostConstruct
     void initSchema() {
+        // agent 实体表：会话绑定的"人设模板"（未来 model/tools 等配置也挂这里）
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS agent (
+                    id            VARCHAR(36) PRIMARY KEY,
+                    name          VARCHAR(64)  NOT NULL,
+                    system_prompt TEXT         NOT NULL,
+                    created_at    TIMESTAMP    NOT NULL
+                )""");
+        // 内置默认 agent：ON CONFLICT 幂等 seed；已存在则不覆盖（用户改过的人设不丢）
+        jdbc.update("""
+                INSERT INTO agent (id, name, system_prompt, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (id) DO NOTHING""",
+                DEFAULT_AGENT_ID, DEFAULT_AGENT_NAME, DEFAULT_SYSTEM_PROMPT, LocalDateTime.now());
         jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS chat_session (
                     id         VARCHAR(36)  PRIMARY KEY,
@@ -58,6 +78,9 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                 )""");
         // 旧表补列：ADD COLUMN IF NOT EXISTS 幂等，新表刚建过列则跳过（不引 Flyway 的最小迁移）
         jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE");
+        // agent 绑定 + 会话级人设覆盖（旧数据自动得 default，历史会话行为不变）
+        jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS agent_id VARCHAR(36) NOT NULL DEFAULT '" + DEFAULT_AGENT_ID + "'");
+        jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS system_prompt TEXT");
         jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS chat_message (
                     id                BIGSERIAL    PRIMARY KEY,
@@ -78,17 +101,75 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                     created_at        TIMESTAMP    NOT NULL
                 )""");
         jdbc.execute("CREATE INDEX IF NOT EXISTS idx_msg_session ON chat_message (session_id, id)");
-        log.info("[store] 会话表就绪（chat_session / chat_message）");
+        log.info("[store] 表就绪（agent / chat_session / chat_message），默认 agent 已 seed");
     }
 
-    /** 新建会话；标题取首句前 30 字。返回会话 id。 */
-    public String createSession(String firstQuestion) {
+    /**
+     * 新建会话；标题取首句前 30 字；只存 agent_id 引用（agentId 空 → default；覆盖空 → 不存，实时取 agent 模板）。
+     * 之后的轮次从库读（findSystemPrompt），不再随每次请求的参数变——"会话选 agent 发起"的落地点。
+     */
+    public String createSession(String firstQuestion, String agentId, String systemPromptOverride) {
         String id = UUID.randomUUID().toString();
         String title = truncateTitle(firstQuestion);
         LocalDateTime now = LocalDateTime.now();
-        jdbc.update("INSERT INTO chat_session (id, title, created_at, updated_at) VALUES (?,?,?,?)",
-                id, title, now, now);
+        jdbc.update("""
+                INSERT INTO chat_session (id, title, agent_id, system_prompt, created_at, updated_at)
+                VALUES (?,?,?,?,?,?)""",
+                id, title,
+                isBlank(agentId) ? DEFAULT_AGENT_ID : agentId,
+                isBlank(systemPromptOverride) ? null : systemPromptOverride.strip(),
+                now, now);
         return id;
+    }
+
+    /**
+     * 切换会话绑定的 agent：只改引用，历史/消息不动，下一轮 findBinding 按新 agent 组装（DSH recompose 语义）。
+     * 同时清空会话级 system_prompt 覆盖——它优先级最高，不清则换了 agent 也不生效；
+     * 切换的意图就是换人设，旧覆盖一并丢弃（留痕里会说明）。
+     * 返回是否命中（false = 会话不存在）。
+     */
+    public boolean switchAgent(String sessionId, String agentId) {
+        return jdbc.update("""
+                UPDATE chat_session SET agent_id = ?, system_prompt = NULL, updated_at = ?
+                WHERE id = ?""",
+                agentId, LocalDateTime.now(), sessionId) > 0;
+    }
+
+    /** 事件消息（role=event）：agent 切换等操作留痕。不进模型上下文（findRecentMessages 排除），仅界面展示。 */
+    public void appendEventMessage(String sessionId, String content, String metaJson) {
+        jdbc.update("""
+                INSERT INTO chat_message (session_id, role, content, params_json, created_at)
+                VALUES (?,?,?,?,?)""",
+                sessionId, ROLE_EVENT, content, metaJson, LocalDateTime.now());
+        touchSession(sessionId);
+    }
+
+    /** 会话当前的 agent 绑定 + 生效人设（切换/续轮共用的一条 SQL）：会话覆盖 > agent 模板 > 内置默认。 */
+    public AgentBinding findBinding(String sessionId) {
+        List<AgentBinding> rows = jdbc.query("""
+                SELECT s.agent_id, COALESCE(a.name, s.agent_id) AS agent_name,
+                       COALESCE(NULLIF(s.system_prompt, ''), a.system_prompt, ?) AS system_prompt
+                FROM chat_session s LEFT JOIN agent a ON a.id = s.agent_id
+                WHERE s.id = ?""",
+                (rs, i) -> new AgentBinding(
+                        rs.getString("agent_id"), rs.getString("agent_name"), rs.getString("system_prompt")),
+                DEFAULT_SYSTEM_PROMPT, sessionId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** 会话生效人设：委托 findBinding（同一 COALESCE，避免两处优先级漂移）。会话不存在返回 null。 */
+    public String findSystemPrompt(String sessionId) {
+        AgentBinding binding = findBinding(sessionId);
+        return binding == null ? null : binding.systemPrompt();
+    }
+
+    /** 内置默认 agent 的人设（CLI 一次性问答用，不经过会话）。agent 行缺失时回退 seed 常量。 */
+    public String findDefaultSystemPrompt() {
+        List<String> rows = jdbc.query(
+                "SELECT system_prompt FROM agent WHERE id = ?",
+                (rs, i) -> rs.getString("system_prompt"),
+                DEFAULT_AGENT_ID);
+        return rows.isEmpty() || rows.get(0) == null ? DEFAULT_SYSTEM_PROMPT : rows.get(0);
     }
 
     /** 追加用户消息（带本轮参数快照）。 */
@@ -115,17 +196,21 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         touchSession(sessionId);
     }
 
-    /** 会话列表（含已归档，前端分组渲染）：归档的在后，组内按最近更新排序。 */
+    /** 会话列表（含已归档，前端分组渲染）：归档的在后，组内按最近更新排序；带当前绑定 agent（实时引用）。 */
     public List<SessionView> listSessions() {
         return jdbc.query("""
-                SELECT s.id, s.title, s.updated_at, s.archived, COUNT(m.id) AS message_count
-                FROM chat_session s LEFT JOIN chat_message m ON m.session_id = s.id
-                GROUP BY s.id, s.title, s.updated_at, s.archived
+                SELECT s.id, s.title, s.updated_at, s.archived, s.agent_id,
+                       COALESCE(a.name, s.agent_id) AS agent_name,
+                       COUNT(m.id) AS message_count
+                FROM chat_session s
+                LEFT JOIN chat_message m ON m.session_id = s.id
+                LEFT JOIN agent a ON a.id = s.agent_id
+                GROUP BY s.id, s.title, s.updated_at, s.archived, s.agent_id, a.name
                 ORDER BY s.archived ASC, s.updated_at DESC""",
                 (rs, i) -> new SessionView(
                         rs.getString("id"), rs.getString("title"),
                         rs.getTimestamp("updated_at").toLocalDateTime(), rs.getInt("message_count"),
-                        rs.getBoolean("archived")));
+                        rs.getBoolean("archived"), rs.getString("agent_id"), rs.getString("agent_name")));
     }
 
     /** 归档会话（软删除）。返回是否命中。 */
@@ -138,25 +223,58 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         return jdbc.update("UPDATE chat_session SET archived = FALSE WHERE id = ?", sessionId) > 0;
     }
 
-    /** 会话详情：会话信息 + 全部消息（按时间正序）。会话不存在返回 null。 */
+    /** 取最近 limit 条历史（只 role+content），正序返回。
+     *
+     * SQL 两段式是关键技巧：先用子查询倒序取最新 N 条，再正序排回——
+     * “保留最近 N 条”在 SQL 里没有正向写法（没有 LIMIT -N），只能倒取再翻。
+     * 走 idx_msg_session (session_id, id) 索引，倒序扫描在 N 条处即停。
+     * role <> 'event'：事件消息（agent 切换留痕）不进模型上下文，也不占滑动窗口名额。
+     */
+    public List<HistoryMessage> findRecentMessages(String sessionId, int limit) {
+        return jdbc.query("""
+                SELECT role, content FROM (
+                    SELECT id, role, content FROM chat_message
+                    WHERE session_id = ? AND role <> 'event'
+                    ORDER BY id DESC
+                    LIMIT ?
+                ) recent
+                ORDER BY id ASC""",
+                (rs, i) -> new HistoryMessage(rs.getString("role"), rs.getString("content")),
+                sessionId, limit);
+    }
+
+    /** 会话详情：会话信息 + 全部消息（按时间正序）+ 生效人设（供前端链路首行直读）。会话不存在返回 null。 */
     public SessionDetail getSession(String sessionId) {
-        List<SessionView> head = jdbc.query(
-                "SELECT id, title, updated_at, archived, 0 AS message_count FROM chat_session WHERE id = ?",
-                sessionRowMapper(), sessionId);
+        List<SessionDetail> head = jdbc.query("""
+                SELECT s.id, s.title, s.updated_at, s.archived, s.agent_id,
+                       COALESCE(a.name, s.agent_id) AS agent_name,
+                       COALESCE(NULLIF(s.system_prompt, ''), a.system_prompt, ?) AS system_prompt
+                FROM chat_session s
+                LEFT JOIN agent a ON a.id = s.agent_id
+                WHERE s.id = ?""",
+                (rs, i) -> new SessionDetail(
+                        new SessionView(rs.getString("id"), rs.getString("title"),
+                                rs.getTimestamp("updated_at").toLocalDateTime(), 0,
+                                rs.getBoolean("archived"),
+                                rs.getString("agent_id"), rs.getString("agent_name")),
+                        List.of(),
+                        rs.getString("system_prompt")),
+                DEFAULT_SYSTEM_PROMPT, sessionId);
         if (head.isEmpty()) {
             return null;
         }
         List<MessageRow> messages = jdbc.query("""
                 SELECT * FROM chat_message WHERE session_id = ? ORDER BY id""",
                 messageRowMapper(), sessionId);
-        return new SessionDetail(head.get(0), messages);
+        SessionDetail detail = head.get(0);
+        return new SessionDetail(detail.session(), messages, detail.systemPrompt());
     }
 
     private RowMapper<SessionView> sessionRowMapper() {
         return (rs, i) -> new SessionView(
                 rs.getString("id"), rs.getString("title"),
                 rs.getTimestamp("updated_at").toLocalDateTime(), rs.getInt("message_count"),
-                rs.getBoolean("archived"));
+                rs.getBoolean("archived"), rs.getString("agent_id"), rs.getString("agent_name"));
     }
 
     private RowMapper<MessageRow> messageRowMapper() {
@@ -184,6 +302,10 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
             // 序列化失败不该挡住保存正文——降级为错误标记
             return "{\"error\":\"serialize failed: " + e.getMessage().replace("\"", "'") + "\"}";
         }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static String truncateTitle(String question) {

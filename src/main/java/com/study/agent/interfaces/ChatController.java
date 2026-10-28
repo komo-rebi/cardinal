@@ -20,13 +20,13 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 /**
- * 单轮对话 HTTP 入口：POST /api/chat。
+ * 多轮对话 HTTP 入口：POST /api/chat（带 sessionId 自动携带历史；不带则新建会话）。
  *
- * 【本次目标】学习计划 1-2：接受可选采样参数，并把请求/响应原文回传给界面（ADR-0008）
- * 【完成标准】{"message":"1+1"} 与 {"message":"1+1","temperature":0.2,"n":2} 都能返回
- *               reply + usage + finishReason + trace{requestBody,responseBody,httpStatus,elapsedMillis}
+ * 【本次目标】学习计划 2「多轮对话」：同一 sessionId 连续提问，模型能引用前几轮内容
+ * 【完成标准】请求体的 messages = [system, 历史若干轮, 本轮 user]，见返回的 trace.requestBody
  *
  * 兼容性：所有新参数均可省略，旧调用 {"message": "..."} 行为不变。
  */
@@ -56,6 +56,8 @@ public class ChatController {
      *    而 temperature=0（最确定）和“没设置”是两种完全不同的语义。
      * 3. 采样类字段用协议原名接收（@JsonProperty）：Jackson 默认按组件名（topP）匹配 JSON，
      *    而前端/文档/线上字节都是 top_p，不加注解会静默丢参（已踩过一次）。
+     * 4. 字段名必须与前端发送的 JSON key 逐字一致——Jackson 对未知字段静默丢弃（system vs
+     *    systemPrompt 已踩过一次）。改任何一边，grep 另一边核对。
      *
      * 每个字段的原理与取值范围见 docs/llm参数速查.md。
      */
@@ -65,8 +67,18 @@ public class ChatController {
             String message,
             /** 可选：模型 ID。null/空 → 用 application.yml 的 llm.model。换模型可现场对比能力/价格。 */
             String model,
-            /** 可选：人设提示词，作为 messages[0] 的 system。null/空 → ChatAppService.DEFAULT_SYSTEM_PROMPT。 */
-            String systemPrompt,
+            /**
+             * 可选：人设提示词。仅在新会话（不传 sessionId）时生效——此刻定型入库
+             * （chat_session.system_prompt），之后的轮次从库读，本参数对已有会话无效。
+             * null/空 → 用绑定 agent（默认 default）的 system_prompt。
+             */
+            String system,
+            /**
+             * 可选：会话绑定的 agent id。新会话创建时绑定；续轮若与当前不同则触发切换
+             * （历史不动、留痕一条 event 消息，下一轮按新 agent 生效；相同则幂等跳过）。
+             * null/空 → 新会话用内置 default，续轮不切换。
+             */
+            String agentId,
             /** 可选 0~2（GLM 为 0~1）：随机性。低=稳定保守，高=发散有创意。null → 上游默认（通常 1）。 */
             Double temperature,
             /** 可选 0~1：核采样，只从累计概率前 p 的词里选。一般与 temperature 二选一调，同时调容易失控。 */
@@ -86,7 +98,7 @@ public class ChatController {
     ) {
     }
 
-    /** 出参：回复 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文。 */
+    /** 出参：回复 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文 + 会话生效人设与 agent。 */
     public record AskReply(
             String sessionId,
             String reply,
@@ -96,7 +108,10 @@ public class ChatController {
             UsageView usage,
             String finishReason,
             String reasoningContent,
-            TraceView trace
+            TraceView trace,
+            String systemPrompt,
+            String agentId,
+            String agentName
     ) {
     }
 
@@ -132,7 +147,8 @@ public class ChatController {
     private static ChatAppService.AskOptions toOptions(AskRequest request) {
         return new ChatAppService.AskOptions(
                 request.model(),
-                request.systemPrompt(),
+                request.system(),
+                request.agentId(),
                 request.temperature(),
                 request.topP(),
                 request.maxTokens(),
@@ -158,7 +174,28 @@ public class ChatController {
                 result.reasoningContent(),
                 trace == null ? null : new TraceView(
                         trace.url(), trace.requestBody(), trace.responseBody(),
-                        trace.httpStatus(), trace.elapsedMillis()));
+                        trace.httpStatus(), trace.elapsedMillis()),
+                result.systemPrompt(),
+                result.agentId(),
+                result.agentName());
+    }
+
+    /** 中途切换会话 agent（DSH agentPreset.select 同语义）：历史不动，下一轮按新 agent 生效，留痕一条 event 消息。 */
+    public record SwitchAgentRequest(String agentId) {
+    }
+
+    @PostMapping("/api/sessions/{id}/agent")
+    public ResponseEntity<Object> switchAgent(@PathVariable String id, @RequestBody SwitchAgentRequest request) {
+        if (request == null || request.agentId() == null || request.agentId().isBlank()) {
+            return ResponseEntity.badRequest().body(new ErrorMessage("agentId 不能为空"));
+        }
+        try {
+            return ResponseEntity.ok(chatService.switchAgent(id, request.agentId()));
+        } catch (NoSuchElementException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage(e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(new ErrorMessage(e.getMessage()));
+        }
     }
 
     /** 会话列表（侧栏）：按最近更新排序。 */
@@ -195,10 +232,14 @@ public class ChatController {
                 "sessionId", detail.session().id(),
                 "title", detail.session().title(),
                 "createdAt", detail.session().updatedAt().format(FORMATTER),
+                "systemPrompt", detail.systemPrompt() == null ? "" : detail.systemPrompt(),
+                "agentId", detail.session().agentId() == null ? "" : detail.session().agentId(),
+                "agentName", detail.session().agentName() == null ? "" : detail.session().agentName(),
                 "messages", messages));
     }
 
-    private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
+    // 精确到秒：调用详情抽屉要用 createdAt 反推请求发出时刻（差 elapsedMillis），分钟级精度不够
+  private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss");
 
     /** 历史消息视图：字段名刻意与 AskReply 子集同名，前端不加第二套渲染逻辑。 */
     public record MessageView(

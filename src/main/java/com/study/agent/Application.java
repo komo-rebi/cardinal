@@ -17,7 +17,7 @@ import java.util.List;
  *
  * 【本次目标】需求.md 目标 1「单轮对话」的 Spring Boot 化
  * 【完成标准】能发消息拿到回复，且能通过 system prompt 改变模型的人设/风格（人设在 ChatService）
- * 【当前进度】已实现：REST 入口 POST /api/chat + CLI 一次性模式；待用户验证
+ * 【当前进度】目标 1「单轮对话」+ 目标 2「多轮对话」已实现：同一 sessionId 连续提问，历史自动拼进 messages；待用户验证
  *
  * 运行：
  *   服务器模式  mvn spring-boot:run            → POST http://localhost:8180/api/chat（启动时自动清掉端口占用）
