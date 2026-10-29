@@ -1,8 +1,10 @@
 package com.study.agent.infra;
 
 import com.study.agent.chat.domain.port.ChatClient;
+import com.study.agent.chat.domain.port.Tool;
 import com.study.agent.chat.domain.model.LlmEndpoint;
 import com.study.agent.chat.adapter.llm.OpenAiCompatChatClient;
+import com.study.agent.chat.adapter.tool.CalculatorTool;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,5 +24,11 @@ public class AppConfig {
         LlmEndpoint endpoint = new LlmEndpoint(
                 properties.baseUrl(), properties.apiKey(), properties.timeoutSeconds());
         return new OpenAiCompatChatClient(endpoint);
+    }
+
+    /** Tool Port 的第一实现：计算器（学习计划 3-1 验证工具）。新增工具 = 加 bean，ChatAppService 自动收集。 */
+    @Bean
+    public Tool calculatorTool() {
+        return new CalculatorTool();
     }
 }

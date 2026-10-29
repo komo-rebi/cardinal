@@ -8,6 +8,8 @@ import com.study.agent.chat.domain.model.ChatRequest;
 import com.study.agent.chat.domain.model.ChatResponse;
 import com.study.agent.chat.domain.model.LlmCallTrace;
 import com.study.agent.chat.domain.model.LlmEndpoint;
+import com.study.agent.chat.domain.model.ToolCall;
+import com.study.agent.chat.domain.model.ToolDefinition;
 import com.study.agent.chat.domain.port.ChatClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,6 +67,16 @@ public class OpenAiCompatChatClient implements ChatClient {
     private static final String FIELD_TOTAL_TOKENS = "total_tokens";
     private static final String FIELD_COMPLETION_TOKENS_DETAILS = "completion_tokens_details";
     private static final String FIELD_REASONING_TOKENS = "reasoning_tokens";
+    // ---- 工具调用（学习计划 3-1）----
+    private static final String FIELD_TOOLS = "tools";
+    private static final String FIELD_TOOL_CALLS = "tool_calls";
+    private static final String FIELD_TOOL_CALL_ID = "tool_call_id";
+    private static final String FIELD_TOOL_TYPE = "type";
+    private static final String FIELD_FUNCTION = "function";
+    private static final String FIELD_PARAMETERS = "parameters";
+    private static final String FIELD_NAME = "name";
+    private static final String FIELD_ID = "id";
+    private static final String FIELD_ARGUMENTS = "arguments";
 
     /** 日志与异常里的响应体预览长度，避免刷屏。 */
     private static final int PREVIEW_MAX_CHARS = 500;
@@ -153,7 +165,37 @@ public class OpenAiCompatChatClient implements ChatClient {
         for (ChatMessage message : request.messages()) {
             ObjectNode messageNode = messagesNode.addObject();
             messageNode.put(FIELD_ROLE, message.role().wire());
+            // content 为 null（assistant 只点单不说话）时写 JSON null，协议合法
             messageNode.put(FIELD_CONTENT, message.content());
+            // role=tool 的结果回填：必须带 tool_call_id，与被回填的调用一一对应
+            if (message.toolCallId() != null) {
+                messageNode.put(FIELD_TOOL_CALL_ID, message.toolCallId());
+            }
+            // assistant 发起的工具调用原样回传：模型要看到"自己说过要调工具"
+            if (message.toolCalls() != null && !message.toolCalls().isEmpty()) {
+                var callsNode = messageNode.putArray(FIELD_TOOL_CALLS);
+                for (ToolCall call : message.toolCalls()) {
+                    ObjectNode callNode = callsNode.addObject();
+                    callNode.put(FIELD_ID, call.id());
+                    callNode.put(FIELD_TOOL_TYPE, "function");
+                    ObjectNode fnNode = callNode.putObject(FIELD_FUNCTION);
+                    fnNode.put(FIELD_NAME, call.name());
+                    fnNode.put(FIELD_ARGUMENTS, call.argumentsJson());
+                }
+            }
+        }
+        // tools：功能说明书数组（null/空 = 不带，模型自然不会发起工具调用）
+        if (request.tools() != null && !request.tools().isEmpty()) {
+            var toolsNode = root.putArray(FIELD_TOOLS);
+            for (ToolDefinition tool : request.tools()) {
+                ObjectNode toolNode = toolsNode.addObject();
+                toolNode.put(FIELD_TOOL_TYPE, "function");
+                ObjectNode fnNode = toolNode.putObject(FIELD_FUNCTION);
+                fnNode.put(FIELD_NAME, tool.name());
+                fnNode.put("description", tool.description());
+                // parametersJson 是 JSON Schema 原文（领域层不透明文本），这里解析嵌入
+                fnNode.set(FIELD_PARAMETERS, parseTree(tool.parametersJson()));
+            }
         }
 
         if (request.temperature() != null) {
@@ -203,9 +245,15 @@ public class OpenAiCompatChatClient implements ChatClient {
             throw new IllegalStateException("LLM 响应缺少 choices[0], body=" + preview(body));
         }
         JsonNode messageNode = firstChoice.path(FIELD_MESSAGE);
+        // content 在 tool_calls 场景下协议上为 JSON null：NullNode.asText() 会返回字面量 "null"，必须显式判空
+        JsonNode contentNode = messageNode.path(FIELD_CONTENT);
+        String content = contentNode.isMissingNode() || contentNode.isNull() ? null : contentNode.asText("");
+
         ChatMessage message = new ChatMessage(
                 ChatMessage.Role.fromWire(messageNode.path(FIELD_ROLE).asText(ChatMessage.Role.ASSISTANT.wire())),
-                messageNode.path(FIELD_CONTENT).asText(""));
+                content,
+                parseToolCalls(messageNode),
+                null);
 
         JsonNode usageNode = root.path(FIELD_USAGE);
         ChatResponse.TokenUsage usage = usageNode.isMissingNode() ? null : new ChatResponse.TokenUsage(
@@ -223,6 +271,32 @@ public class OpenAiCompatChatClient implements ChatClient {
         String servedModel = root.path(FIELD_MODEL).asText(null);
 
         return new ChatResponse(message, usage, finishReason, choicesNode.size(), reasoningContent, servedModel, trace);
+    }
+
+    /** 解析模型的工具点单列表；无 tool_calls 时返回 null（与字段缺失区分开的是 isEmpty 判断，调用方自己处理）。 */
+    private static java.util.List<ToolCall> parseToolCalls(JsonNode messageNode) {
+        JsonNode callsNode = messageNode.path(FIELD_TOOL_CALLS);
+        if (!callsNode.isArray() || callsNode.isEmpty()) {
+            return null;
+        }
+        java.util.List<ToolCall> calls = new java.util.ArrayList<>();
+        for (JsonNode callNode : callsNode) {
+            JsonNode fnNode = callNode.path(FIELD_FUNCTION);
+            calls.add(new ToolCall(
+                    callNode.path(FIELD_ID).asText(null),
+                    fnNode.path(FIELD_NAME).asText(""),
+                    fnNode.path(FIELD_ARGUMENTS).asText("")));
+        }
+        return calls;
+    }
+
+    /** JSON 原文 → Jackson 树（schema/参数原文嵌入请求体用）；解析失败说明我们自己写错了，直接失败而不是静默吞。 */
+    private JsonNode parseTree(String raw) {
+        try {
+            return json.readTree(raw);
+        } catch (IOException e) {
+            throw new IllegalStateException("JSON 原文无法解析: " + e.getMessage(), e);
+        }
     }
 
     /** 取思考 token 数；非推理模型或厂商未提供明细时返回 null（不能当成 0）。 */

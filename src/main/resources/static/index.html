@@ -983,6 +983,9 @@
       (thoughtChars || reasonTok != null)
         ? `<span class="stat" title="思考 token 已包含在上面的输出 token 里，不是额外一笔">思考 <b>${thoughtChars}</b> 字${reasonTok != null ? ` · <b>${reasonTok}</b> tok` : ''}</span>`
         : '',
+      data.toolCallsUsed && data.toolCallsUsed.length
+        ? `<span class="stat" title="模型只请求调用（tool_calls），由后端执行后回填；工具交互全文看「调用链」的请求原文">工具 <b>${escapeHtml(data.toolCallsUsed.join(' · '))}</b></span>`
+        : '',
       data.finishReason
         ? `<span class="stat ${data.finishReason === 'length' ? 'warn' : ''}">finish <b>${escapeHtml(data.finishReason)}</b></span>`
         : ''
@@ -1195,6 +1198,7 @@
           role: 'assistant', content: data.reply, reasoningContent: data.reasoningContent,
           requestedModel: data.requestedModel, servedModel: data.servedModel,
           usage: data.usage, finishReason: data.finishReason, trace: data.trace,
+          toolCallsUsed: data.toolCallsUsed, // 3-1：工具轮不落库，刷新后芯片消失（4-1 loop 时入历史）
           createdAt: nowTime(), requestTime
         });
         if (!hadSession && data.sessionId) {

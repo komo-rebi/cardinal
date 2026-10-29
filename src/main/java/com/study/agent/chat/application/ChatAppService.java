@@ -8,7 +8,10 @@ import com.study.agent.chat.domain.model.ChatMessage;
 import com.study.agent.chat.domain.model.ChatRequest;
 import com.study.agent.chat.domain.model.ChatResponse;
 import com.study.agent.chat.domain.model.LlmCallTrace;
+import com.study.agent.chat.domain.model.ToolCall;
+import com.study.agent.chat.domain.model.ToolDefinition;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
+import com.study.agent.chat.domain.port.Tool;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -48,15 +51,21 @@ public class ChatAppService {
     private final ChatSessionRepository store;
     private final AgentRepository agents;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
+    /** 注册给模型的工具集（Spring 自动收集所有 Tool bean，新增工具只需加 bean）；definition 预转避免每请求重建。 */
+    private final List<Tool> tools;
+    private final List<ToolDefinition> toolDefinitions;
 
     public ChatAppService(ChatClient chatClient, LlmProperties properties,
                        ChatSessionRepository store, AgentRepository agents,
-                       com.fasterxml.jackson.databind.ObjectMapper mapper) {
+                       com.fasterxml.jackson.databind.ObjectMapper mapper,
+                       List<Tool> tools) {
         this.chatClient = chatClient;
         this.properties = properties;
         this.store = store;
         this.agents = agents;
         this.mapper = mapper;
+        this.tools = List.copyOf(tools);
+        this.toolDefinitions = this.tools.stream().map(Tool::definition).toList();
     }
 
     /**
@@ -97,7 +106,9 @@ public class ChatAppService {
             LlmCallTrace trace,
             String systemPrompt,
             String agentId,
-            String agentName
+            String agentName,
+            /** 本轮实际执行过的工具名（空 = 未用工具；3-1 单回合最多一轮）。 */
+            List<String> toolCallsUsed
     ) {
     }
 
@@ -167,7 +178,8 @@ public class ChatAppService {
                 result.trace(),
                 systemPrompt,
                 binding == null ? null : binding.agentId(),
-                binding == null ? null : binding.agentName());
+                binding == null ? null : binding.agentName(),
+                result.toolCallsUsed());
     }
 
     /**
@@ -225,6 +237,9 @@ public class ChatAppService {
         messages.addAll(history);
         messages.add(ChatMessage.user(userInput));
 
+        // tools：功能说明书随请求发给模型；没有注册工具时不带该字段（模型自然不会点单）
+        List<ToolDefinition> toolsForRequest = toolDefinitions.isEmpty() ? null : toolDefinitions;
+
         ChatRequest request = new ChatRequest(
                 model,
                 messages,
@@ -236,11 +251,65 @@ public class ChatAppService {
                 options.presencePenalty(),
                 options.frequencyPenalty(),
                 options.seed(),
-                null);
+                null,
+                toolsForRequest);
 
         ChatResponse response = chatClient.complete(request);
         log.info("[chat] 回复: finishReason={}, usage={}, 内容={}",
                 response.finishReason(), response.usage(), response.message().content());
+
+        // ---- 工具轮（学习计划 3-1，单回合）----
+        // 核心认知：模型不执行代码，只是"点单"（finish_reason=tool_calls + 结构化参数）；
+        // 执行权在我们：执行 → role=tool 回填 → 再调一次让模型把结果说成人话。
+        List<String> usedTools = List.of();
+        if (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
+            // 回填序列 = 原 messages + assistant(tool_calls 原样回传，模型要看到自己点过单) + tool 结果
+            List<ChatMessage> followUp = new ArrayList<>(messages);
+            followUp.add(ChatMessage.assistantToolCalls(response.message().toolCalls()));
+            List<String> used = new ArrayList<>();
+            for (ToolCall call : response.message().toolCalls()) {
+                Tool tool = tools.stream()
+                        .filter(t -> t.definition().name().equals(call.name()))
+                        .findFirst().orElse(null);
+                String result;
+                if (tool == null) {
+                    result = "未知工具: " + call.name() + "（可用: " + toolDefinitions.stream()
+                            .map(ToolDefinition::name).toList() + "）";
+                } else {
+                    try {
+                        result = tool.execute(call.argumentsJson());
+                    } catch (Exception e) {
+                        result = "工具执行失败: " + e.getMessage(); // 失败也回填（不中断），模型可见原因
+                    }
+                }
+                followUp.add(ChatMessage.toolResult(call.id(), result));
+                used.add(call.name());
+                log.info("[chat] 工具回填: {}({}) -> {}", call.name(), call.id(), abbreviate(result, 200));
+            }
+            usedTools = List.copyOf(used);
+
+            ChatRequest secondRequest = new ChatRequest(
+                    model,
+                    followUp,
+                    options.temperature(),
+                    options.maxTokens(),
+                    options.topP(),
+                    options.n(),
+                    options.stop(),
+                    options.presencePenalty(),
+                    options.frequencyPenalty(),
+                    options.seed(),
+                    null,
+                    toolsForRequest);
+            response = chatClient.complete(secondRequest);
+            log.info("[chat] 回填后二跳: finishReason={}, usage={}, 内容={}",
+                    response.finishReason(), response.usage(), response.message().content());
+            // 3-1 单回合限制：模型回填后再次点单则不再执行——循环是 4-1 的活；原样返回让观察者看到现象
+            if (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
+                log.warn("[chat] 3-1 单回合限制：回填后模型再次请求工具 {}，不再执行（agent loop 是 4-1）",
+                        response.message().toolCalls().stream().map(ToolCall::name).toList());
+            }
+        }
 
         return new AskResult(
                 null,
@@ -254,7 +323,14 @@ public class ChatAppService {
                 response.trace(),
                 null,
                 null,
-                null);
+                null,
+                usedTools);
+    }
+
+    /** 日志用：长文本截断，避免刷屏。 */
+    private static String abbreviate(String s, int max) {
+        if (s == null) return "null";
+        return s.length() <= max ? s : s.substring(0, max) + "...(截断)";
     }
 
     /**

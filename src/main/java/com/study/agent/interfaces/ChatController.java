@@ -98,7 +98,7 @@ public class ChatController {
     ) {
     }
 
-    /** 出参：回复 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文 + 会话生效人设与 agent。 */
+    /** 出参：回复 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文 + 会话生效人设与 agent + 工具使用。 */
     public record AskReply(
             String sessionId,
             String reply,
@@ -111,7 +111,9 @@ public class ChatController {
             TraceView trace,
             String systemPrompt,
             String agentId,
-            String agentName
+            String agentName,
+            /** 本轮实际执行过的工具名（模型只请求，后端执行；空 = 未用工具）。 */
+            java.util.List<String> toolCallsUsed
     ) {
     }
 
@@ -177,7 +179,8 @@ public class ChatController {
                         trace.httpStatus(), trace.elapsedMillis()),
                 result.systemPrompt(),
                 result.agentId(),
-                result.agentName());
+                result.agentName(),
+                result.toolCallsUsed());
     }
 
     /** 中途切换会话 agent（DSH agentPreset.select 同语义）：历史不动，下一轮按新 agent 生效，留痕一条 event 消息。 */
