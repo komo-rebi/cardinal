@@ -10,6 +10,7 @@ import com.study.agent.chat.domain.model.ChatResponse;
 import com.study.agent.chat.domain.model.LlmCallTrace;
 import com.study.agent.chat.domain.model.ToolCall;
 import com.study.agent.chat.domain.model.ToolDefinition;
+import com.study.agent.chat.domain.model.ToolExecution;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.port.Tool;
 import org.slf4j.Logger;
@@ -107,8 +108,8 @@ public class ChatAppService {
             String systemPrompt,
             String agentId,
             String agentName,
-            /** 本轮实际执行过的工具名（空 = 未用工具；3-1 单回合最多一轮）。 */
-            List<String> toolCallsUsed
+            /** 本轮工具执行明细（点单原文+结果原文；空 = 未用工具；3-1 单回合最多一轮）。 */
+            List<ToolExecution> toolExecutions
     ) {
     }
 
@@ -179,7 +180,7 @@ public class ChatAppService {
                 systemPrompt,
                 binding == null ? null : binding.agentId(),
                 binding == null ? null : binding.agentName(),
-                result.toolCallsUsed());
+                result.toolExecutions());
     }
 
     /**
@@ -261,12 +262,12 @@ public class ChatAppService {
         // ---- 工具轮（学习计划 3-1，单回合）----
         // 核心认知：模型不执行代码，只是"点单"（finish_reason=tool_calls + 结构化参数）；
         // 执行权在我们：执行 → role=tool 回填 → 再调一次让模型把结果说成人话。
-        List<String> usedTools = List.of();
+        List<ToolExecution> toolExecutions = List.of();
         if (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
             // 回填序列 = 原 messages + assistant(tool_calls 原样回传，模型要看到自己点过单) + tool 结果
             List<ChatMessage> followUp = new ArrayList<>(messages);
             followUp.add(ChatMessage.assistantToolCalls(response.message().toolCalls()));
-            List<String> used = new ArrayList<>();
+            List<ToolExecution> execs = new ArrayList<>();
             for (ToolCall call : response.message().toolCalls()) {
                 Tool tool = tools.stream()
                         .filter(t -> t.definition().name().equals(call.name()))
@@ -283,10 +284,10 @@ public class ChatAppService {
                     }
                 }
                 followUp.add(ChatMessage.toolResult(call.id(), result));
-                used.add(call.name());
+                execs.add(new ToolExecution(call.name(), call.argumentsJson(), result));
                 log.info("[chat] 工具回填: {}({}) -> {}", call.name(), call.id(), abbreviate(result, 200));
             }
-            usedTools = List.copyOf(used);
+            toolExecutions = List.copyOf(execs);
 
             ChatRequest secondRequest = new ChatRequest(
                     model,
@@ -324,7 +325,7 @@ public class ChatAppService {
                 null,
                 null,
                 null,
-                usedTools);
+                toolExecutions);
     }
 
     /** 日志用：长文本截断，避免刷屏。 */

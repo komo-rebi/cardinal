@@ -120,6 +120,19 @@
   .stat.warn b { color:#92400e; }
   .thinking { margin-top:8px; border-left:2px solid #c7d2fe; background:#f8fafc; border-radius:0 6px 6px 0; padding:6px 10px; }
   .thinking summary { cursor:pointer; font-size:11.5px; color:#4f46e5; user-select:none; outline:none; }
+  /* 工具调用折叠区（amber 色系与思考的蓝紫区分）：气泡内时序 = 思考 → 工具 → 正文 */
+  .tool-calls { margin-top:8px; border-left:2px solid #fcd34d; background:#fffbeb; border-radius:0 6px 6px 0; padding:6px 10px; }
+  .tool-calls summary { cursor:pointer; font-size:11.5px; color:#92400e; user-select:none; outline:none; }
+  .tool-call-item { margin-top:6px; padding-top:6px; border-top:1px dashed #fde68a; font-size:12px; }
+  .tool-calls-body > .tool-call-item:first-child { border-top:none; padding-top:0; margin-top:0; }
+  .tool-call-item .tc-name { font-weight:600; color:#92400e; }
+  .tool-call-item pre {
+    background:#fff; border:1px solid #fde68a; border-radius:6px; padding:6px 8px; margin:4px 0;
+    font-size:11px; line-height:1.5; overflow-x:auto; font-family:ui-monospace,Consolas,monospace;
+    white-space:pre-wrap; word-break:break-all;
+  }
+  .tool-call-item .tc-result { color:#374151; }
+  .tool-call-item .tc-result::before { content:"→ "; color:#b45309; font-weight:600; }
   .thinking summary:hover { color:#3730a3; }
   .thinking-body {
     margin-top:6px; max-height:240px; overflow:auto; border-top:1px dashed #e5e7eb;
@@ -952,13 +965,28 @@
     content.className = 'content';
     content.textContent = text;
 
-    const thinking = document.createElement('details');
-    thinking.className = 'thinking';
-    thinking.hidden = true;
-    const summary = document.createElement('summary');
-    const thinkingBody = document.createElement('div');
-    thinkingBody.className = 'thinking-body';
-    thinking.append(summary, thinkingBody);
+    // 思考/工具区只在 AI 行创建（user 消息无这些阶段；也避免页面里出现无意义的空 details）
+    const isAi = role === 'ai';
+    let thinking = null, summary = null, thinkingBody = null;
+    let toolCalls = null, toolSummary = null, toolBody = null;
+    if (isAi) {
+      thinking = document.createElement('details');
+      thinking.className = 'thinking';
+      thinking.hidden = true;
+      summary = document.createElement('summary');
+      thinkingBody = document.createElement('div');
+      thinkingBody.className = 'thinking-body';
+      thinking.append(summary, thinkingBody);
+
+      // 工具调用区（3-1）：模型点单原文 + 执行结果，默认折叠但 summary 常显——一眼可见是否真的触发了工具
+      toolCalls = document.createElement('details');
+      toolCalls.className = 'tool-calls';
+      toolCalls.hidden = true;
+      toolSummary = document.createElement('summary');
+      toolBody = document.createElement('div');
+      toolBody.className = 'tool-calls-body';
+      toolCalls.append(toolSummary, toolBody);
+    }
 
     const meta = document.createElement('div');
     meta.className = 'meta';
@@ -968,11 +996,13 @@
     stats.className = 'stats';
     stats.hidden = true;
 
-    bubble.append(content, thinking, stats, meta);
+    // 气泡内时序 = 模型实际工作顺序：思考 → 点单/工具 → 说话（正文）
+    if (isAi) bubble.append(thinking, toolCalls, content, stats, meta);
+    else bubble.append(content, meta);
     row.appendChild(bubble);
     messagesEl.appendChild(row);
     messagesEl.scrollTop = messagesEl.scrollHeight;
-    return { row, content, thinking, summary, thinkingBody, stats, meta };
+    return { row, content, thinking, summary, thinkingBody, toolCalls, toolSummary, toolBody, stats, meta };
   }
   /** 本次调用摘要：模型是谁、用时多久、花了多少 token、怎么结束的。 */
   function buildStats(data, browserSeconds) {
@@ -991,8 +1021,8 @@
       (thoughtChars || reasonTok != null)
         ? `<span class="stat" title="思考 token 已包含在上面的输出 token 里，不是额外一笔">思考 <b>${thoughtChars}</b> 字${reasonTok != null ? ` · <b>${reasonTok}</b> tok` : ''}</span>`
         : '',
-      data.toolCallsUsed && data.toolCallsUsed.length
-        ? `<span class="stat" title="模型只请求调用（tool_calls），由后端执行后回填；工具交互全文看「调用链」的请求原文">工具 <b>${escapeHtml(data.toolCallsUsed.join(' · '))}</b></span>`
+      data.toolExecutions && data.toolExecutions.length
+        ? `<span class="stat" title="模型只请求调用，由后端执行后回填；点单原文与结果看气泡内「工具调用」折叠区">工具 <b>${escapeHtml(data.toolExecutions.map((e) => e.toolName).join(' · '))}</b></span>`
         : '',
       data.finishReason
         ? `<span class="stat ${data.finishReason === 'length' ? 'warn' : ''}">finish <b>${escapeHtml(data.finishReason)}</b></span>`
@@ -1000,7 +1030,7 @@
     ].join('');
   }
   function updateRow(ref, opts) {
-    const { text, metaText, isError, reasoning, stats, detail } = opts;
+    const { text, metaText, isError, reasoning, stats, detail, toolExecutions } = opts;
     if (isError) {
       // 错误文案（HTTP 状态/网络异常）是给人读的纯文本，不进 markdown 解析
       ref.content.textContent = text;
@@ -1030,6 +1060,21 @@
       setMarkdown(ref.thinkingBody, reasoning); // 思考内容常含代码/列表，同样走 markdown
     } else {
       ref.thinking.hidden = true;
+    }
+    // 工具调用明细：点单原文（模型生成的 argumentsJson）+ 执行结果。历史会话不落库，只有实时回复可见（4-1 入历史）
+    if (toolExecutions && toolExecutions.length) {
+      try {
+        ref.toolCalls.hidden = false;
+        ref.toolSummary.textContent = `🔧 工具调用 · ${toolExecutions.length} 次（点击展开）`;
+        ref.toolBody.innerHTML = toolExecutions.map((e) => `
+          <div class="tool-call-item">
+            <div class="tc-name" title="模型产出的点单参数原文（argumentsJson），由后端执行">🔧 ${escapeHtml(e.toolName)}</div>
+            <pre>${escapeHtml(prettyJson(e.argumentsJson))}</pre>
+            <div class="tc-result" title="执行结果原文（以 role=tool 回填给模型）">${escapeHtml(String(e.result ?? ''))}</div>
+          </div>`).join('');
+      } catch (e) { console.error('[tool-render] 渲染失败', e); }
+    } else {
+      ref.toolCalls.hidden = true;
     }
     ref.row.classList.toggle('error', !!isError);
     ref.row.classList.remove('pending');
@@ -1237,6 +1282,7 @@
           metaText: nowTime(),
           stats: buildStats(data, elapsed),
           reasoning: data.reasoningContent,
+          toolExecutions: data.toolExecutions,
           detail: { trace: data.trace, focusIdx: currentMessages.length - 1 }
         });
         refreshSessions(); // 新会话/更新时间立即反映到左栏

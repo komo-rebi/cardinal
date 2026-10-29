@@ -112,9 +112,13 @@ public class ChatController {
             String systemPrompt,
             String agentId,
             String agentName,
-            /** 本轮实际执行过的工具名（模型只请求，后端执行；空 = 未用工具）。 */
-            java.util.List<String> toolCallsUsed
+            /** 本轮工具执行明细（点单原文+结果原文，气泡内可折叠展示）；空 = 未用工具。 */
+            java.util.List<ToolExecView> toolExecutions
     ) {
+    }
+
+    /** 单次工具执行视图：模型点单原文 + 执行结果原文。 */
+    public record ToolExecView(String toolName, String argumentsJson, String result) {
     }
 
     /** 用量视图。reasoningTokens 已包含在 completionTokens 里，缺失为 null。 */
@@ -180,7 +184,9 @@ public class ChatController {
                 result.systemPrompt(),
                 result.agentId(),
                 result.agentName(),
-                result.toolCallsUsed());
+                result.toolExecutions() == null ? null : result.toolExecutions().stream()
+                        .map(e -> new ToolExecView(e.toolName(), e.argumentsJson(), e.result()))
+                        .toList());
     }
 
     /** 中途切换会话 agent（DSH agentPreset.select 同语义）：历史不动，下一轮按新 agent 生效，留痕一条 event 消息。 */
