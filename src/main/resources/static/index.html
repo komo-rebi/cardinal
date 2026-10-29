@@ -123,6 +123,8 @@
   /* 工具调用折叠区（amber 色系与思考的蓝紫区分）：气泡内时序 = 思考 → 工具 → 正文 */
   .tool-calls { margin-top:8px; border-left:2px solid #fcd34d; background:#fffbeb; border-radius:0 6px 6px 0; padding:6px 10px; }
   .tool-calls summary { cursor:pointer; font-size:11.5px; color:#92400e; user-select:none; outline:none; }
+  /* 必须覆盖 .bubble 的 pre-wrap：innerHTML 是带缩进的模板字符串，否则空白全渲染成空行（思考区因 .md 类免疫） */
+  .tool-calls-body { white-space:normal; }
   .tool-call-item { margin-top:6px; padding-top:6px; border-top:1px dashed #fde68a; font-size:12px; }
   .tool-calls-body > .tool-call-item:first-child { border-top:none; padding-top:0; margin-top:0; }
   .tool-call-item .tc-name { font-weight:600; color:#92400e; }
