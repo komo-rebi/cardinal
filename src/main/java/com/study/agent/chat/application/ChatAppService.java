@@ -40,6 +40,9 @@ public class ChatAppService {
      */
     public static final int HISTORY_MAX_MESSAGES = 20;
 
+    /** 事件消息 metadata 的 type 常量（存进 event 消息 JSON；目前仅 agent_switch 一种，第二个事件出现时升级为枚举）。 */
+    public static final String EVENT_TYPE_AGENT_SWITCH = "agent_switch";
+
     private final ChatClient chatClient; // 只依赖 Port，不依赖实现
     private final LlmProperties properties;
     private final ChatSessionRepository store;
@@ -194,9 +197,10 @@ public class ChatAppService {
             throw new java.util.NoSuchElementException("会话不存在: " + sessionId);
         }
         String event = "切换 Agent：" + current.agentName() + " → " + target.name();
+        // metadata 零消费方（前端只读 content），仅作操作留痕；Map.of 不接受 null → agentId 为空时用空串兜底（不能 String.valueOf，那会写入 "null" 字符串）
         store.appendEventMessage(sessionId, event, toJsonSafe(java.util.Map.of(
-                "type", "agent_switch",
-                "fromAgentId", String.valueOf(current.agentId()),
+                "type", EVENT_TYPE_AGENT_SWITCH,
+                "fromAgentId", current.agentId() == null ? "" : current.agentId(),
                 "toAgentId", targetId)));
         log.info("[chat] 切换 agent sessionId={} {} -> {}", sessionId, current.agentId(), targetId);
         // 切换时清了会话级覆盖，新政效人设即新 agent 的模板

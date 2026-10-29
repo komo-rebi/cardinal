@@ -135,7 +135,11 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                 agentId, LocalDateTime.now(), sessionId) > 0;
     }
 
-    /** 事件消息（role=event）：agent 切换等操作留痕。不进模型上下文（findRecentMessages 排除），仅界面展示。 */
+    /**
+     * 事件消息（role=event）：agent 切换等操作留痕。不进模型上下文（findRecentMessages 排除），仅界面展示。
+     * metaJson 借用 params_json 列存（该列对 user 消息存参数快照，同为“大 JSON 整块存 TEXT 不解析不索引”）。
+     * 目前零消费方（前端只读 content）；事件类型多了或出现结构化消费方时，再提统一事件信封（type + payload）。
+     */
     public void appendEventMessage(String sessionId, String content, String metaJson) {
         jdbc.update("""
                 INSERT INTO chat_message (session_id, role, content, params_json, created_at)
