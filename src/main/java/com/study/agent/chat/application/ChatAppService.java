@@ -364,7 +364,7 @@ public class ChatAppService {
         return messages;
     }
 
-    /** AI 回复入库；失败只记日志，不影响返回。 */
+    /** AI 回复入库；失败只记日志，不影响返回。工具执行明细随 params_json 落库（刷新后气泡内折叠区仍可见）。 */
     private void saveAssistantTurn(String sessionId, AskResult result) {
         try {
             ChatResponse.TokenUsage u = result.usage();
@@ -379,7 +379,8 @@ public class ChatAppService {
                     u == null ? null : u.reasoningTokens(),
                     result.finishReason(),
                     result.trace() == null ? null : (int) result.trace().elapsedMillis(),
-                    toJsonSafe(result.trace())));
+                    toJsonSafe(result.trace()),
+                    toJsonSafe(result.toolExecutions())));
         } catch (Exception e) {
             log.error("[store] 保存 AI 回复失败 sessionId={}", sessionId, e);
         }

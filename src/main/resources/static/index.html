@@ -1203,6 +1203,8 @@
             metaText: m.createdAt || '',
             stats: buildStats(m, '-'),
             reasoning: m.reasoningContent,
+            // 工具明细存在 params_json（数组 [{toolName,argumentsJson,result}]）；user 行 params 是对象，用 Array.isArray 防串
+            toolExecutions: Array.isArray(m.params) ? m.params : undefined,
             detail: { trace: m.trace, focusIdx: currentMessages.indexOf(m) }
           });
         }

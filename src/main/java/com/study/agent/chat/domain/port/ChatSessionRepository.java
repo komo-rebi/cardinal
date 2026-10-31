@@ -91,7 +91,7 @@ public interface ChatSessionRepository {
     /** 会话详情：会话信息 + 全部消息（按时间正序）。会话不存在返回 null。 */
     SessionDetail getSession(String sessionId);
 
-    /** AI 回复入库的入参（由应用服务组装，仓储不依赖领域服务类型）。 */
+    /** AI 回复入库的入参（由应用服务组装，仓储不依赖领域服务类型）。paramsJson 写入 params_json 列（工具执行明细等）。 */
     record AssistantTurn(
             String content,
             String reasoning,
@@ -103,7 +103,8 @@ public interface ChatSessionRepository {
             Integer reasoningTokens,
             String finishReason,
             Integer elapsedMillis,
-            String traceJson
+            String traceJson,
+            String paramsJson
     ) {
     }
 

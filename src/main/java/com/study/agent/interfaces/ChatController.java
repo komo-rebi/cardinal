@@ -285,7 +285,8 @@ public class ChatController {
             return null;
         }
         try {
-            return mapper.readValue(json, Map.class);
+            // Object 而非 Map：params_json 可能是数组（如 assistant 行的工具执行明细 [{...}]），Map 会抛异常返回 null
+            return mapper.readValue(json, Object.class);
         } catch (Exception e) {
             return null;
         }

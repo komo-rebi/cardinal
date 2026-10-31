@@ -189,12 +189,12 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
     public void appendAssistantMessage(String sessionId, AssistantTurn turn) {
         jdbc.update("""
                 INSERT INTO chat_message
-                    (session_id, role, content, reasoning, requested_model, served_model,
+                    (session_id, role, content, reasoning, requested_model, served_model, params_json,
                      prompt_tokens, completion_tokens, total_tokens, reasoning_tokens,
                      finish_reason, elapsed_millis, trace_json, created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 sessionId, ROLE_ASSISTANT, turn.content(), turn.reasoning(),
-                turn.requestedModel(), turn.servedModel(),
+                turn.requestedModel(), turn.servedModel(), turn.paramsJson(),
                 turn.promptTokens(), turn.completionTokens(), turn.totalTokens(), turn.reasoningTokens(),
                 turn.finishReason(), turn.elapsedMillis(), turn.traceJson(), LocalDateTime.now());
         touchSession(sessionId);
