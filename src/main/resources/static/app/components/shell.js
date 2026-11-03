@@ -1,0 +1,303 @@
+/**
+ * 主框架组件：侧栏 / 顶栏 / 消息流 / 输入区。
+ *
+ * UI 结构参考主流 agent 框架（Codex / DeepSeek / LobeChat 一类）的共同骨架：
+ *   左：会话导航（日期分组 + 搜索 + 归档）  中：对话流（气泡 + 思考 + 工具卡片 + 统计条）
+ * 顶栏：会话标题 + 模型选择 + 会话 ID
+ * 底栏：输入框 + Agent 选择 + 工具/参数状态
+ */
+import { ref, computed } from '../vue.js';
+import { state, activeParams, currentAgent, enabledToolCount, filteredSessions,
+         send, newSession, openSession, archiveSession, restoreSession,
+         switchAgent, toggleSidebar, saveConfig } from '../store.js';
+import { dateGroup } from '../utils.js';
+import { api } from '../api.js';
+
+// ---------------- 侧栏：会话导航 ----------------
+export const Sidebar = {
+  template: `
+    <aside class="sidebar" :class="{ collapsed: !state.sidebarOpen }">
+      <div class="sb-head">
+        <button class="btn-new" @click="onNew">
+          <span class="ico">＋</span><span class="lbl">新对话</span>
+        </button>
+        <div class="sb-search">
+          <span class="ico-s">⌕</span>
+          <input v-model="state.search" placeholder="搜索会话" @keydown.esc="state.search = ''">
+        </div>
+      </div>
+
+      <div class="sb-list">
+        <template v-if="!state.sessions.length && !state.search">
+          <div class="sb-empty">还没有历史会话<br>发第一条消息吧</div>
+        </template>
+        <template v-if="!filteredSessions.length && state.search">
+          <div class="sb-empty">没有匹配「{{ state.search }}」的会话</div>
+        </template>
+
+        <template v-for="g in groups" :key="g.name">
+          <div v-if="g.items.length" class="sb-group">
+            <div class="sb-group-title">{{ g.name }}</div>
+            <div v-for="s in g.items" :key="s.id"
+                 class="sess-item" :class="{ active: s.id === state.currentSessionId }"
+                 @click="openSession(s.id)">
+              <div class="sess-title">{{ s.title || '(无标题)' }}</div>
+              <div class="sess-meta">{{ s.messageCount }} 条</div>
+              <button class="sess-act" title="归档" @click.stop="archiveSession(s.id)">📦</button>
+            </div>
+          </div>
+        </template>
+
+        <div v-if="state.archived.length" class="sb-group">
+          <div class="sb-group-title arch-toggle" @click="archOpen = !archOpen">
+            📦 已归档 <span class="dim">({{ state.archived.length }})</span>
+          </div>
+          <div v-if="archOpen">
+            <div v-for="s in state.archived" :key="s.id" class="sess-item archived" @click="openSession(s.id)">
+              <div class="sess-title">{{ s.title || '(无标题)' }}</div>
+              <div class="sess-meta">{{ s.messageCount }} 条</div>
+              <button class="sess-act" title="恢复" @click.stop="restoreSession(s.id)">↩</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sb-foot">
+        <button class="sb-link" @click="state.panel = 'agents'">
+          <span class="ico">🤖</span><span class="lbl">{{ agentLabel }}</span>
+          <span class="chip">{{ state.agents.length }}</span>
+        </button>
+        <button class="sb-link" @click="state.panel = 'tools'">
+          <span class="ico">🧰</span><span class="lbl">工具</span>
+          <span class="chip">{{ enabledToolCount }}</span>
+        </button>
+        <button class="sb-link" @click="state.panel = 'settings'">
+          <span class="ico">⚙️</span><span class="lbl">模型与参数</span>
+          <span class="chip" v-if="activeParams.length">{{ activeParams.length }}</span>
+        </button>
+      </div>
+    </aside>
+  `,
+  setup() {
+    // 模板里用到的动作必须从这里返回：模板表达式只能访问组件实例属性（模块 import 的函数在模板里不可见）
+    return { state, activeParams, currentAgent, enabledToolCount, filteredSessions,
+             archOpen: ref(false),
+             openSession, archiveSession, restoreSession, toggleSidebar };
+  },
+  computed: {
+    agentLabel() { return currentAgent.value ? currentAgent.value.name : '助手'; },
+    groups() {
+      const order = ['今天', '昨天', '近 7 天', '更早'];
+      const map = new Map();
+      filteredSessions.value.forEach((s) => {
+        const g = dateGroup(s.updatedAt);
+        if (!map.has(g)) map.set(g, []);
+        map.get(g).push(s);
+      });
+      return order.filter((n) => map.has(n)).map((n) => ({ name: n, items: map.get(n) }));
+    },
+  },
+  methods: {
+    onNew() { newSession(); },
+  },
+};
+
+// ---------------- 顶栏 ----------------
+export const TopBar = {
+  template: `
+    <header class="topbar">
+      <button class="icon-btn" @click="toggleSidebar()" :title="state.sidebarOpen ? '收起侧栏' : '展开侧栏'">☰</button>
+      <div class="tb-title">{{ title }}</div>
+      <div class="tb-right">
+        <span class="sid-chip" v-if="state.currentSessionId" title="点击复制会话 ID" @click="copyId">ID {{ state.currentSessionId.slice(0,8) }}…</span>
+        <div class="model-pick" title="本次请求使用的模型（留空=服务端默认）">
+          <span class="ico">🧠</span>
+          <select v-model="modelSel" @change="onModel">
+            <option value="">默认模型{{ defaultModel ? '（' + defaultModel + '）' : '' }}</option>
+            <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
+          </select>
+        </div>
+      </div>
+    </header>
+  `,
+  setup() {
+    // 模型清单来自服务端（/api/models）：模型 id 与通道强绑定，前端不能硬编码
+    const models = ref([]);
+    const defaultModel = ref('');
+    const modelSel = ref('');
+    api.models().then((d) => {
+      models.value = d.models || [];
+      defaultModel.value = d.defaultModel || '';
+    }).catch(() => {});
+    return { state, toggleSidebar, models, defaultModel, modelSel };
+  },
+  computed: {
+    title() {
+      if (!state.currentSessionId) return '新对话';
+      const first = state.messages.find((m) => m.role === 'user');
+      return first ? String(first.content).slice(0, 30) : '新对话';
+    },
+  },
+  methods: {
+    onModel() { saveConfig({ model: this.modelSel }); },
+    async copyId() {
+      try {
+        await navigator.clipboard.writeText(state.currentSessionId);
+      } catch { /* 剪贴板不可用时忽略 */ }
+    },
+  },
+};
+
+// ---------------- 消息流 ----------------
+export const MessageFlow = {
+  template: `
+    <div class="flow">
+      <div v-if="!state.messages.length" class="empty-state">
+        <div class="es-logo">◆</div>
+        <h2>开始一段新的对话</h2>
+        <p>我能算数、能查资料、能调用你自己的 HTTP 服务。<br>工具在「🧰 工具」里注册，人设在「🤖 Agent」里定义。</p>
+        <div class="es-chips">
+          <button v-for="s in samples" :key="s" @click="ask(s)">{{ s }}</button>
+        </div>
+      </div>
+
+      <div v-for="(m, i) in state.messages" :key="i" class="msg-wrap">
+        <div v-if="m.role === 'user'" class="msg user">
+          <div class="bubble">{{ m.content }}</div>
+          <div class="msg-time">{{ m.createdAt }}</div>
+        </div>
+
+        <div v-else-if="m.role === 'event'" class="msg-event">
+          <span>{{ m.content }}</span><span class="dim"> · {{ m.createdAt }}</span>
+        </div>
+
+        <div v-else class="msg ai" :class="{ error: m.error }">
+          <!-- 思考过程：模型的内心戏，折叠在正文之上 -->
+          <details v-if="m.reasoningContent && m.reasoningContent.trim()" class="think">
+            <summary><span class="dot"></span>思考过程 · {{ m.reasoningContent.length }} 字</summary>
+            <div class="think-body md" v-md="m.reasoningContent"></div>
+          </details>
+
+          <!-- 工具调用：点单原文 + 执行结果（模型"真的动手了"的证据） -->
+          <details v-if="m.toolExecutions && m.toolExecutions.length" class="toolset">
+            <summary>
+              <span class="dot"></span>调用了 {{ m.toolExecutions.length }} 个工具
+              <span class="names">{{ toolNames(m) }}</span>
+            </summary>
+            <div class="toolset-body">
+              <div v-for="(t, ti) in m.toolExecutions" :key="ti" class="tool-item">
+                <div class="tool-head"><span class="tool-ico">🔧</span><span class="tool-name">{{ t.toolName }}</span></div>
+                <div class="tool-label">入参（模型点单原文）</div>
+                <pre class="tool-args">{{ pretty(t.argumentsJson) }}</pre>
+                <div class="tool-label">执行结果（回填给模型）</div>
+                <div class="tool-result">{{ t.result }}</div>
+              </div>
+            </div>
+          </details>
+
+          <div v-if="m.pending" class="pending"><span class="spinner"></span>思考中…</div>
+          <div v-else class="ai-content md" v-md="m.content"></div>
+
+          <div v-if="!m.pending && !m.error && statsOf(m).length" class="statbar">
+            <span v-for="s in statsOf(m)" :key="s.label" class="stat" :class="{ warn: s.warn }" :title="s.title">
+              {{ s.label }} <b>{{ s.value }}</b>
+            </span>
+            <a v-if="m.trace" class="detail-link" @click="goTrace(i)">🔍 调用链</a>
+          </div>
+          <div v-if="m.error" class="msg-time">{{ m.createdAt }}</div>
+        </div>
+      </div>
+    </div>
+  `,
+  setup() {
+    return { state, samples: ['帮我计算 12*(3+4) 再除以 2', '你有哪些工具可用？', '用一句话介绍你自己'] };
+  },
+  methods: {
+    pretty(raw) {
+      if (!raw) return '';
+      try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
+    },
+    toolNames(m) { return m.toolExecutions.map((t) => t.toolName).join(' · '); },
+    statsOf(m) {
+      const out = [];
+      const u = m.usage || {};
+      const t = m.trace || {};
+      const model = m.servedModel || m.requestedModel;
+      if (model) out.push({ label: '模型', value: model });
+      if (t.elapsedMillis != null) out.push({ label: '耗时', value: (t.elapsedMillis / 1000).toFixed(2) + 's' });
+      if (u.totalTokens != null) out.push({ label: 'tokens', value: `${u.promptTokens} + ${u.completionTokens} = ${u.totalTokens}` });
+      if (u.reasoningTokens != null) out.push({ label: '思考', value: u.reasoningTokens + ' tok' });
+      if (m.finishReason) out.push({ label: 'finish', value: m.finishReason, warn: m.finishReason === 'length' });
+      return out;
+    },
+    goTrace(i) {
+      state.activeTab = 'trace';
+      state.focusIdx = i;
+    },
+    ask(s) { window.dispatchEvent(new CustomEvent('ask', { detail: s })); },
+  },
+};
+
+// ---------------- 输入区 ----------------
+export const Composer = {
+  template: `
+    <div class="composer">
+      <div class="composer-inner">
+        <textarea ref="ta" v-model="text" rows="1" placeholder="输入问题，Enter 发送 / Shift+Enter 换行"
+                  @keydown.enter.exact.prevent="submit" @input="autosize"></textarea>
+        <button class="send-btn" :disabled="!text.trim() || state.sending" @click="submit" title="发送">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>
+          </svg>
+        </button>
+      </div>
+      <div class="composer-foot">
+        <div class="cf-left">
+          <div class="agent-pick" v-if="state.agents.length">
+            <span class="ico">🤖</span>
+            <select :value="agentSel" @change="onAgent" title="会话绑定 Agent：改选即切换，下一轮生效，历史不动">
+              <option v-for="a in state.agents" :key="a.id" :value="a.id">{{ a.name }}</option>
+            </select>
+          </div>
+          <span class="cf-chip" v-if="enabledToolCount">🧰 {{ enabledToolCount }} 个工具已启用</span>
+          <span class="cf-chip" v-if="activeParams.length">⚙️ {{ activeParams.length }} 项参数已覆盖</span>
+        </div>
+        <div class="cf-right dim">{{ state.currentSessionId ? '会话 ' + state.currentSessionId.slice(0,8) : '新会话将自动创建' }}</div>
+      </div>
+    </div>
+  `,
+  setup() {
+    const text = ref('');
+    return { state, text, enabledToolCount, activeParams };
+  },
+  computed: {
+    agentSel() {
+      return state.currentSessionId ? (state.currentAgentId || 'default') : state.newAgentId;
+    },
+  },
+  mounted() {
+    window.addEventListener('ask', (e) => {
+      this.text = e.detail;
+      this.$nextTick(() => { this.autosize(); this.submit(); });
+    });
+  },
+  methods: {
+    autosize() {
+      const el = this.$refs.ta;
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 180) + 'px';
+    },
+    async onAgent(e) {
+      const id = e.target.value;
+      await switchAgent(id);
+      if (!state.currentSessionId) state.newAgentId = id;
+    },
+    async submit() {
+      const t = this.text;
+      this.text = '';
+      this.autosize();
+      await send(t);
+    },
+  },
+};

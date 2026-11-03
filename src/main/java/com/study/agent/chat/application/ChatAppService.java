@@ -13,6 +13,7 @@ import com.study.agent.chat.domain.model.ToolDefinition;
 import com.study.agent.chat.domain.model.ToolExecution;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.port.Tool;
+import com.study.agent.chat.domain.port.ToolRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -52,21 +53,19 @@ public class ChatAppService {
     private final ChatSessionRepository store;
     private final AgentRepository agents;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
-    /** 注册给模型的工具集（Spring 自动收集所有 Tool bean，新增工具只需加 bean）；definition 预转避免每请求重建。 */
-    private final List<Tool> tools;
-    private final List<ToolDefinition> toolDefinitions;
+    /** 工具注册表（工具管理）：每请求取启用工具集；来源（Bean/自定义 HTTP/未来 MCP）隔离在实现层。 */
+    private final ToolRegistry toolRegistry;
 
     public ChatAppService(ChatClient chatClient, LlmProperties properties,
                        ChatSessionRepository store, AgentRepository agents,
                        com.fasterxml.jackson.databind.ObjectMapper mapper,
-                       List<Tool> tools) {
+                       ToolRegistry toolRegistry) {
         this.chatClient = chatClient;
         this.properties = properties;
         this.store = store;
         this.agents = agents;
         this.mapper = mapper;
-        this.tools = List.copyOf(tools);
-        this.toolDefinitions = this.tools.stream().map(Tool::definition).toList();
+        this.toolRegistry = toolRegistry;
     }
 
     /**
@@ -238,8 +237,11 @@ public class ChatAppService {
         messages.addAll(history);
         messages.add(ChatMessage.user(userInput));
 
-        // tools：功能说明书随请求发给模型；没有注册工具时不带该字段（模型自然不会点单）
-        List<ToolDefinition> toolsForRequest = toolDefinitions.isEmpty() ? null : toolDefinitions;
+        // tools：功能说明书随请求发给模型；没有启用工具时不带该字段（模型自然不会点单）。
+        // 每请求向注册表要（工具管理可随时启停/增删，下一次请求立即生效）
+        List<Tool> enabledTools = toolRegistry.enabledTools();
+        List<ToolDefinition> toolsForRequest = enabledTools.isEmpty() ? null
+                : enabledTools.stream().map(Tool::definition).toList();
 
         ChatRequest request = new ChatRequest(
                 model,
@@ -269,13 +271,14 @@ public class ChatAppService {
             followUp.add(ChatMessage.assistantToolCalls(response.message().toolCalls()));
             List<ToolExecution> execs = new ArrayList<>();
             for (ToolCall call : response.message().toolCalls()) {
-                Tool tool = tools.stream()
+                Tool tool = enabledTools.stream()
                         .filter(t -> t.definition().name().equals(call.name()))
                         .findFirst().orElse(null);
                 String result;
                 if (tool == null) {
-                    result = "未知工具: " + call.name() + "（可用: " + toolDefinitions.stream()
-                            .map(ToolDefinition::name).toList() + "）";
+                    result = "未知工具: " + call.name() + "（可用: "
+                            + (toolsForRequest == null ? "无" : toolsForRequest.stream()
+                            .map(ToolDefinition::name).toList()) + "）";
                 } else {
                     try {
                         result = tool.execute(call.argumentsJson());

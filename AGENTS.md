@@ -20,5 +20,8 @@ export JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.19.10-hotspot'
 ## 架构约定
 
 - DDD 分层：`chat` 上下文 domain/application/adapter + interfaces + 共享 infra；Jackson 只许出现在 adapter/llm，不渗入领域层
-- 前端是单文件 `src/main/resources/static/index.html`（无构建，vendor 本地化），AI 气泡 markdown 渲染走 marked+DOMPurify
+- 前端是 Vue 3（**无打包构建**：vendor 里的 vue.global.prod.js + 浏览器原生 ES Module）：`static/index.html` 只是壳，代码在 `static/app/`（`store.js` 全局状态 / `api.js` 接口出口 / `utils.js` / `components/`）；vendor 全本地化（vue/marked/purify/highlight）；AI 气泡 markdown 渲染走 v-md 指令（marked+DOMPurify）
+  - 改前端后需**重启后端**（静态资源打进 classpath，改文件不热生效）
+  - Vue 模板里只能访问组件实例属性：模块 import 的函数必须从 `setup()` 返回，否则点击静默失效
+- 模型 id 与通道强绑定（智谱 coding 通道 = `glm-5.3-flash` 带点；火山 ark = `glm-5-3-flash-260828` 带横杠）：配错时上游报"The API key doesn't exist"，极具迷惑性；模型清单由后端 `/api/models` 声明，前端不硬编码
 - 事件元数据（chat_message.params_json 里的 event）目前零消费方，新增事件类型先看 ChatAppService.EVENT_TYPE_AGENT_SWITCH 注释
