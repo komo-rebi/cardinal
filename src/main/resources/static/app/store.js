@@ -125,8 +125,10 @@ export async function loadSessions() {
     const list = await api.sessions();
     state.sessions = (list || []).filter((s) => !s.archived);
     state.archived = (list || []).filter((s) => s.archived);
+    return true;
   } catch (err) {
     notify('会话列表加载失败：' + err.message, 'error');
+    return false;
   }
 }
 
@@ -134,19 +136,22 @@ export async function loadAgents() {
   try {
     state.agents = await api.agents();
     if (!state.agents.some((a) => a.id === state.newAgentId)) state.newAgentId = 'default';
+    return true;
   } catch (err) {
     notify('Agent 列表加载失败：' + err.message, 'error');
+    return false;
   }
 }
 
 export async function loadTools() {
   try {
     state.tools = await api.tools();
+    return true;
   } catch (err) {
     notify('工具列表加载失败：' + err.message, 'error');
+    return false;
   }
 }
-
 // ---------- 会话 ----------
 export async function openSession(id) {
   try {

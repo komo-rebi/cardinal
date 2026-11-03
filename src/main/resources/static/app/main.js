@@ -10,7 +10,7 @@
  *   app/components/ 视图组件
  */
 import { createApp } from './vue.js';
-import { state, loadConfig, loadUi, loadSessions, loadAgents, loadTools, notify } from './store.js';
+import { state, loadConfig, loadUi, loadSessions, loadAgents, loadTools, notify, toggleSidebar } from './store.js';
 import { initMarkdown, paintMarkdown } from './utils.js';
 import { Sidebar, TopBar, MessageFlow, Composer } from './components/shell.js';
 import { TraceView } from './components/trace.js';
@@ -20,6 +20,7 @@ const App = {
   template: `
     <div class="app-shell" :class="{ 'sb-closed': !state.sidebarOpen }">
       <Sidebar />
+      <div v-if="state.sidebarOpen" class="sb-scrim" @click="toggleSidebar()"></div>
       <main class="main">
         <TopBar />
         <nav class="view-tabs">
@@ -42,7 +43,7 @@ const App = {
     </div>
   `,
   setup() {
-    return { state };
+    return { state, toggleSidebar };
   },
 };
 
@@ -75,9 +76,25 @@ app.component('SettingsPanel', SettingsPanel);
 initMarkdown();
 loadConfig();
 loadUi();
-loadSessions();
-loadAgents();
-loadTools();
+
+/**
+ * 启动数据加载：带重试。
+ * 为什么重试：后端刚重启/数据库短暂未就绪时，首屏四个并发请求可能全挂，
+ * 结果是“会话列表空、agent 0、工具 0、模型没名字”，看起来像功能坏了——实际是没拉到数据。
+ * 重试 + 失败提示让这种情况自愈或至少可见。
+ */
+async function bootstrap(attempt = 1) {
+  const results = await Promise.all([loadSessions(), loadAgents(), loadTools()]);
+  const failed = results.filter((ok) => !ok).length;
+  if (failed > 0 && attempt < 4) {
+    setTimeout(() => bootstrap(attempt + 1), 800 * attempt);
+    return;
+  }
+  if (failed > 0) {
+    notify('部分数据加载失败：后端可能刚启动，请刷新页面', 'error');
+  }
+}
+bootstrap();
 
 // 全局错误兜底：不让一个接口失败白屏
 window.addEventListener('unhandledrejection', (e) => {

@@ -9,9 +9,12 @@
   结构：app/store.js（状态）· app/api.js（接口）· app/utils.js（工具）· app/components/（视图）
   样式：app/styles.css（设计变量 + 组件样式）
   vendor 全部本地化：vue / marked / purify / highlight
+
+  【重要】前端改完不生效的原因：ES Module 被浏览器缓存。
+  解决：main.js / styles.css 的 URL 带 ?v=APP_VERSION（改前端就改这个版本号），或 Ctrl+F5 强刷。
 -->
 <link rel="stylesheet" href="/vendor/github.min.css">
-<link rel="stylesheet" href="/app/styles.css">
+<link rel="stylesheet" href="/app/styles.css?v=20261104">
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/purify.min.js"></script>
 <script src="/vendor/highlight.min.js"></script>
@@ -19,6 +22,6 @@
 </head>
 <body>
 <div id="app"></div>
-<script type="module" src="/app/main.js"></script>
+<script type="module" src="/app/main.js?v=20261104"></script>
 </body>
 </html>
