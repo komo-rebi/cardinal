@@ -6,7 +6,7 @@
  * 顶栏：会话标题 + 模型选择 + 会话 ID
  * 底栏：输入框 + Agent 选择 + 工具/参数状态
  */
-import { ref, computed } from '../vue.js';
+import { ref, computed, watch } from '../vue.js';
 import { state, activeParams, currentAgent, enabledToolCount, filteredSessions,
          send, newSession, openSession, archiveSession, restoreSession,
          switchAgent, toggleSidebar, saveConfig } from '../store.js';
@@ -22,8 +22,10 @@ export const Sidebar = {
           <span class="ico">＋</span><span class="lbl">新对话</span>
         </button>
         <div class="sb-search">
-          <span class="ico-s">⌕</span>
-          <input v-model="state.search" placeholder="搜索会话" @keydown.esc="state.search = ''">
+          <n-input v-model:value="state.search" size="small" placeholder="搜索会话" clearable
+                    @keydown.esc="state.search = ''">
+            <template #prefix><span class="ico-s">⌕</span></template>
+          </n-input>
         </div>
       </div>
 
@@ -110,12 +112,9 @@ export const TopBar = {
       <div class="tb-title">{{ title }}</div>
       <div class="tb-right">
         <span class="sid-chip" v-if="state.currentSessionId" title="点击复制会话 ID" @click="copyId">ID {{ state.currentSessionId.slice(0,8) }}…</span>
-        <div class="model-pick" title="本次请求使用的模型（留空=服务端默认）">
+        <div class="model-pick">
           <span class="ico">🧠</span>
-          <select v-model="modelSel" @change="onModel">
-            <option value="">默认模型{{ defaultModel ? '（' + defaultModel + '）' : '' }}</option>
-            <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
-          </select>
+          <n-select v-model:value="modelSel" :options="modelOptions" size="small" :consistent-menu-width="false" />
         </div>
       </div>
     </header>
@@ -129,9 +128,18 @@ export const TopBar = {
       models.value = d.models || [];
       defaultModel.value = d.defaultModel || '';
     }).catch(() => {});
+    // 下拉改动即写入本地配置（空=用服务端默认）
+    watch(modelSel, (v) => saveConfig({ model: v || '' }));
     return { state, toggleSidebar, models, defaultModel, modelSel };
   },
   computed: {
+    modelOptions() {
+      const opts = [];
+      if (this.defaultModel) opts.push({ label: '默认模型（' + this.defaultModel + '）', value: '' });
+      else opts.push({ label: '默认模型', value: '' });
+      this.models.forEach((m) => opts.push({ label: m, value: m }));
+      return opts;
+    },
     title() {
       if (!state.currentSessionId) return '新对话';
       const first = state.messages.find((m) => m.role === 'user');
@@ -139,7 +147,6 @@ export const TopBar = {
     },
   },
   methods: {
-    onModel() { saveConfig({ model: this.modelSel }); },
     async copyId() {
       try {
         await navigator.clipboard.writeText(state.currentSessionId);
@@ -153,11 +160,13 @@ export const MessageFlow = {
   template: `
     <div class="flow">
       <div v-if="!state.messages.length" class="empty-state">
-        <div class="es-logo">◆</div>
-        <h2>开始一段新的对话</h2>
-        <p>我能算数、能查资料、能调用你自己的 HTTP 服务。<br>工具在「🧰 工具」里注册，人设在「🤖 Agent」里定义。</p>
-        <div class="es-chips">
-          <button v-for="s in samples" :key="s" @click="ask(s)">{{ s }}</button>
+        <div class="es-intro">
+          <div class="es-logo">◆</div>
+          <h2>开始一段新的对话</h2>
+          <p>我能算数、能查资料、能调用你自己的 HTTP 服务。<br>工具在「🧰 工具」里注册，人设在「🤖 Agent」里定义。</p>
+          <div class="es-chips">
+            <n-button v-for="s in samples" :key="s" size="small" quaternary @click="ask(s)">{{ s }}</n-button>
+          </div>
         </div>
       </div>
 
@@ -195,7 +204,7 @@ export const MessageFlow = {
             </div>
           </details>
 
-          <div v-if="m.pending" class="pending"><span class="spinner"></span>思考中…</div>
+          <div v-if="m.pending" class="pending"><n-spin size="small" />思考中…</div>
           <div v-else class="ai-content md" v-md="m.content"></div>
 
           <div v-if="!m.pending && !m.error && statsOf(m).length" class="statbar">
@@ -243,21 +252,24 @@ export const Composer = {
   template: `
     <div class="composer">
       <div class="composer-inner">
-        <textarea ref="ta" v-model="text" rows="1" placeholder="输入问题，Enter 发送 / Shift+Enter 换行"
-                  @keydown.enter.exact.prevent="submit" @input="autosize"></textarea>
-        <button class="send-btn" :disabled="!text.trim() || state.sending" @click="submit" title="发送">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>
-          </svg>
-        </button>
+        <n-input ref="ta" v-model:value="text" type="textarea" :autosize="{ minRows: 1, maxRows: 8 }"
+                  placeholder="输入问题，Enter 发送 / Shift+Enter 换行"
+                  @keydown.enter.exact.prevent="submit" />
+        <n-button type="primary" circle size="large" class="send-btn"
+                  :disabled="!text.trim() || state.sending" @click="submit">
+          <template #icon>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>
+            </svg>
+          </template>
+        </n-button>
       </div>
       <div class="composer-foot">
         <div class="cf-left">
           <div class="agent-pick" v-if="state.agents.length">
             <span class="ico">🤖</span>
-            <select :value="agentSel" @change="onAgent" title="会话绑定 Agent：改选即切换，下一轮生效，历史不动">
-              <option v-for="a in state.agents" :key="a.id" :value="a.id">{{ a.name }}</option>
-            </select>
+            <n-select :value="agentSel" :options="agentOptions" size="small" :consistent-menu-width="false"
+                      @update:value="onAgent" />
           </div>
           <span class="cf-chip" v-if="enabledToolCount">🧰 {{ enabledToolCount }} 个工具已启用</span>
           <span class="cf-chip" v-if="activeParams.length">⚙️ {{ activeParams.length }} 项参数已覆盖</span>
@@ -274,29 +286,24 @@ export const Composer = {
     agentSel() {
       return state.currentSessionId ? (state.currentAgentId || 'default') : state.newAgentId;
     },
+    agentOptions() {
+      return state.agents.map((a) => ({ label: a.name, value: a.id }));
+    },
   },
   mounted() {
     window.addEventListener('ask', (e) => {
       this.text = e.detail;
-      this.$nextTick(() => { this.autosize(); this.submit(); });
+      this.$nextTick(() => this.submit());
     });
   },
   methods: {
-    autosize() {
-      const el = this.$refs.ta;
-      if (!el) return;
-      el.style.height = 'auto';
-      el.style.height = Math.min(el.scrollHeight, 180) + 'px';
-    },
-    async onAgent(e) {
-      const id = e.target.value;
+    async onAgent(id) {
       await switchAgent(id);
       if (!state.currentSessionId) state.newAgentId = id;
     },
     async submit() {
       const t = this.text;
       this.text = '';
-      this.autosize();
       await send(t);
     },
   },

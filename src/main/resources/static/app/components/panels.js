@@ -11,21 +11,13 @@ import { api } from '../api.js';
 // ---------------- 抽屉外壳 ----------------
 export const Drawer = {
   template: `
-    <transition name="drawer">
-      <div v-if="state.panel" class="drawer-wrap" @click.self="close">
-        <aside class="drawer">
-          <header class="dw-head">
-            <b>{{ title }}</b>
-            <button class="icon-btn" @click="close">✕</button>
-          </header>
-          <div class="dw-body">
-            <AgentPanel v-if="state.panel === 'agents'" />
-            <ToolPanel v-else-if="state.panel === 'tools'" />
-            <SettingsPanel v-else-if="state.panel === 'settings'" />
-          </div>
-        </aside>
-      </div>
-    </transition>
+    <n-drawer :show="!!state.panel" :width="560" placement="right" @update:show="onShow">
+      <n-drawer-content :title="title" closable @close="close">
+        <AgentPanel v-if="state.panel === 'agents'" />
+        <ToolPanel v-else-if="state.panel === 'tools'" />
+        <SettingsPanel v-else-if="state.panel === 'settings'" />
+      </n-drawer-content>
+    </n-drawer>
   `,
   setup() {
     return { state };
@@ -36,6 +28,7 @@ export const Drawer = {
     },
   },
   methods: {
+    onShow(v) { if (!v) this.close(); },
     close() { this.state.panel = null; },
   },
 };
@@ -44,42 +37,44 @@ export const Drawer = {
 export const AgentPanel = {
   template: `
     <div class="panel">
-      <div class="p-hint">Agent = 一套人设（system prompt）。会话绑定 Agent 后每轮请求自动携带；改选即切换，下一轮生效，历史不动。</div>
+      <n-alert type="info" :bordered="false" class="p-hint">
+        Agent = 一套人设（system prompt）。会话绑定 Agent 后每轮请求自动携带；改选即切换，下一轮生效，历史不动。
+      </n-alert>
 
       <div class="p-list">
-        <div v-for="a in state.agents" :key="a.id" class="p-card" :class="{ editing: editingId === a.id }">
-          <div class="p-card-main">
+        <n-card v-for="a in state.agents" :key="a.id" size="small" hoverable
+                 class="p-card" :class="{ editing: editingId === a.id }">
+          <template #header>
             <div class="p-title">
               {{ a.name }}
-              <span class="tl-chip" v-if="a.builtin">内置</span>
-              <span class="tl-chip">{{ a.sessionCount }} 会话</span>
+              <n-tag v-if="a.builtin" size="small" :bordered="false" type="info">内置</n-tag>
+              <n-tag size="small" :bordered="false">{{ a.sessionCount }} 会话</n-tag>
             </div>
-            <div class="p-sub">{{ (a.systemPrompt || '').slice(0, 70) }}{{ (a.systemPrompt||'').length > 70 ? '…' : '' }}</div>
-          </div>
-          <div class="p-ops">
-            <button class="btn-mini" @click="edit(a)">编辑</button>
-            <button v-if="!a.builtin" class="btn-mini danger" @click="del(a)">删除</button>
-          </div>
-        </div>
+          </template>
+          <template #extra>
+            <n-button size="tiny" quaternary @click="edit(a)">编辑</n-button>
+            <n-button v-if="!a.builtin" size="tiny" quaternary type="error" @click="del(a)">删除</n-button>
+          </template>
+          <div class="p-sub">{{ (a.systemPrompt || '').slice(0, 70) }}{{ (a.systemPrompt||'').length > 70 ? '…' : '' }}</div>
+        </n-card>
         <div v-if="!state.agents.length" class="p-empty">加载中…</div>
       </div>
 
       <div class="p-edit-hint" v-if="editingId">正在编辑：{{ editingName }}
-        <button class="btn-mini" @click="reset">取消</button>
+        <n-button size="tiny" quaternary @click="reset">取消</n-button>
       </div>
 
-      <div class="grid">
-        <div class="field full">
-          <label><b>名称</b></label>
-          <input v-model="form.name" placeholder="如 海盗助手">
-        </div>
-        <div class="field full">
-          <label><b>系统提示词（system prompt）</b></label>
-          <textarea v-model="form.systemPrompt" placeholder="该 agent 的人设；会话绑定它之后每轮请求自动携带"></textarea>
-        </div>
-      </div>
+      <n-form label-placement="top" size="small" :show-feedback="false">
+        <n-form-item label="名称">
+          <n-input v-model:value="form.name" placeholder="如 海盗助手" />
+        </n-form-item>
+        <n-form-item label="系统提示词（system prompt）">
+          <n-input v-model:value="form.systemPrompt" type="textarea" :rows="4"
+                   placeholder="该 agent 的人设；会话绑定它之后每轮请求自动携带" />
+        </n-form-item>
+      </n-form>
       <div class="p-actions">
-        <button class="btn primary" @click="save">{{ editingId ? '保存修改' : '创建 Agent' }}</button>
+        <n-button type="primary" @click="save">{{ editingId ? '保存修改' : '创建 Agent' }}</n-button>
       </div>
     </div>
   `,
@@ -133,62 +128,61 @@ const SCHEMA_TEMPLATE = JSON.stringify(
 export const ToolPanel = {
   template: `
     <div class="panel">
-      <div class="p-hint">
+      <n-alert type="info" :bordered="false" class="p-hint">
         <b>系统工具</b>：应用内置（如计算器），说明书以代码为准，只能启停。<br>
         <b>自定义工具</b>：HTTP 工具——模型点单的参数 JSON 会 POST 到你填的 URL，响应文本回填给模型。
-      </div>
+      </n-alert>
 
       <div class="p-list">
-        <div v-for="t in state.tools" :key="t.id" class="p-card" :class="{ off: !t.enabled }">
-          <div class="p-card-main">
+        <n-card v-for="t in state.tools" :key="t.id" size="small" hoverable
+                 class="p-card" :class="{ off: !t.enabled }">
+          <template #header>
             <div class="p-title">
               {{ t.name }}
-              <span class="tl-chip" :class="t.builtin ? 'sys' : 'custom'">{{ t.builtin ? '系统' : '自定义' }}</span>
-              <span class="tl-chip bad" v-if="!schemaOk(t)">参数定义非法（已被跳过）</span>
+              <n-tag size="small" :bordered="false" :type="t.builtin ? 'info' : 'success'">{{ t.builtin ? '系统' : '自定义' }}</n-tag>
+              <n-tag v-if="!schemaOk(t)" size="small" :bordered="false" type="error">参数定义非法（已被跳过）</n-tag>
             </div>
-            <div class="p-sub">{{ (t.description || '').slice(0, 70) }}{{ (t.description||'').length > 70 ? '…' : '' }}</div>
-            <div class="p-url" v-if="!t.builtin && t.http">{{ t.http.url }}</div>
-          </div>
-          <div class="p-ops">
-            <label class="switch" :title="t.enabled ? '停用后不再随请求发给模型' : '启用'">
-              <input type="checkbox" :checked="t.enabled" @change="toggle(t, $event.target.checked)">
-              <span class="track"></span>
-            </label>
-            <button v-if="!t.builtin" class="btn-mini" @click="edit(t)">编辑</button>
-            <button v-if="!t.builtin" class="btn-mini danger" @click="del(t)">删除</button>
-          </div>
-        </div>
+          </template>
+          <template #extra>
+            <n-tooltip trigger="hover">
+              <template #trigger>
+                <n-switch :value="t.enabled" size="small" @update:value="toggle(t, $event)" />
+              </template>
+              {{ t.enabled ? '停用后不再随请求发给模型' : '启用' }}
+            </n-tooltip>
+            <n-button v-if="!t.builtin" size="tiny" quaternary @click="edit(t)">编辑</n-button>
+            <n-button v-if="!t.builtin" size="tiny" quaternary type="error" @click="del(t)">删除</n-button>
+          </template>
+          <div class="p-sub">{{ (t.description || '').slice(0, 70) }}{{ (t.description||'').length > 70 ? '…' : '' }}</div>
+          <div class="p-url" v-if="!t.builtin && t.http">{{ t.http.url }}</div>
+        </n-card>
         <div v-if="!state.tools.length" class="p-empty">还没有工具</div>
       </div>
 
       <div class="p-edit-hint" v-if="editingId">正在编辑：{{ editingName }}
-        <button class="btn-mini" @click="reset">取消</button>
+        <n-button size="tiny" quaternary @click="reset">取消</n-button>
       </div>
 
-      <div class="grid">
-        <div class="field full">
-          <label><b>名称（function.name，字母/数字/_/-）</b></label>
-          <input v-model="form.name" placeholder="如 weather_query">
-        </div>
-        <div class="field full">
-          <label><b>描述（模型据此决定用不用、怎么用——写得越准点单越准）</b></label>
-          <textarea v-model="form.description" placeholder="干什么用、什么时候该用"></textarea>
-        </div>
-        <div class="field full">
-          <label><b>URL（模型点单的参数 JSON 会 POST 到这里）</b></label>
-          <input v-model="form.url" placeholder="https://your-service.example/api/weather">
-        </div>
-        <div class="field full">
-          <label><b>请求头（可选 JSON 对象，如 {"Authorization":"Bearer xxx"}）</b></label>
-          <textarea v-model="form.headers" rows="2">{}</textarea>
-        </div>
-        <div class="field full">
-          <label><b>参数 Schema（JSON Schema，模型的参数说明书）</b></label>
-          <textarea v-model="form.schema" rows="8"></textarea>
-        </div>
-      </div>
+      <n-form label-placement="top" size="small" :show-feedback="false">
+        <n-form-item label="名称（function.name，字母/数字/_/-）">
+          <n-input v-model:value="form.name" placeholder="如 weather_query" />
+        </n-form-item>
+        <n-form-item label="描述（模型据此决定用不用、怎么用——写得越准点单越准）">
+          <n-input v-model:value="form.description" type="textarea" :rows="2"
+                   placeholder="干什么用、什么时候该用" />
+        </n-form-item>
+        <n-form-item label="URL（模型点单的参数 JSON 会 POST 到这里）">
+          <n-input v-model:value="form.url" placeholder="https://your-service.example/api/weather" />
+        </n-form-item>
+        <n-form-item label="请求头（可选 JSON 对象，如 {&quot;Authorization&quot;:&quot;Bearer xxx&quot;}）">
+          <n-input v-model:value="form.headers" type="textarea" :rows="2" placeholder="{}" />
+        </n-form-item>
+        <n-form-item label="参数 Schema（JSON Schema，模型的参数说明书）">
+          <n-input v-model:value="form.schema" type="textarea" :rows="8" />
+        </n-form-item>
+      </n-form>
       <div class="p-actions">
-        <button class="btn primary" @click="save">{{ editingId ? '保存修改' : '创建自定义工具' }}</button>
+        <n-button type="primary" @click="save">{{ editingId ? '保存修改' : '创建自定义工具' }}</n-button>
       </div>
     </div>
   `,
@@ -262,40 +256,44 @@ export const ToolPanel = {
 export const SettingsPanel = {
   template: `
     <div class="panel">
-      <div class="p-hint">留空 = 该字段不发送（由上游取默认值）。参数保存在浏览器 localStorage，仅本机生效。</div>
-      <div class="grid">
-        <div class="field full">
-          <label><b>新会话 Agent</b>（只决定新对话用哪个）</label>
-          <select v-model="state.newAgentId">
-            <option v-for="a in state.agents" :key="a.id" :value="a.id">{{ a.name }}{{ a.builtin ? '（内置）' : '' }}</option>
-          </select>
+      <n-alert type="info" :bordered="false" class="p-hint">
+        留空 = 该字段不发送（由上游取默认值）。参数保存在浏览器 localStorage，仅本机生效。
+      </n-alert>
+      <n-form label-placement="top" size="small" :show-feedback="false">
+        <n-form-item label="新会话 Agent（只决定新对话用哪个）">
+          <n-select v-model:value="state.newAgentId" :options="agentOptions" />
+        </n-form-item>
+        <n-form-item label="system（人设提示词，仅作会话级覆盖：留空=用 Agent 模板）">
+          <n-input v-model:value="form.system" type="textarea" :rows="3" placeholder="留空=用所选 Agent 的模板" />
+        </n-form-item>
+        <n-form-item label="model（留空=服务端配置）">
+          <n-input v-model:value="form.model" placeholder="如 glm-5.3-flash" />
+        </n-form-item>
+        <div class="grid">
+          <n-form-item label="temperature 0~2"><n-input v-model:value="form.temperature" type="number" placeholder="默认 1" /></n-form-item>
+          <n-form-item label="top_p 0~1"><n-input v-model:value="form.top_p" type="number" placeholder="默认 1" /></n-form-item>
+          <n-form-item label="max_tokens"><n-input v-model:value="form.max_tokens" type="number" placeholder="默认=模型上限" /></n-form-item>
+          <n-form-item label="n 候选数"><n-input v-model:value="form.n" type="number" placeholder="默认 1" /></n-form-item>
+          <n-form-item label="presence_penalty -2~2"><n-input v-model:value="form.presence_penalty" type="number" placeholder="默认 0" /></n-form-item>
+          <n-form-item label="frequency_penalty -2~2"><n-input v-model:value="form.frequency_penalty" type="number" placeholder="默认 0" /></n-form-item>
+          <n-form-item label="seed 近似确定性"><n-input v-model:value="form.seed" type="number" placeholder="不传" /></n-form-item>
+          <n-form-item label="stop 逗号分隔"><n-input v-model:value="form.stop" placeholder="如 。,###" /></n-form-item>
         </div>
-        <div class="field full">
-          <label><b>system</b>（人设提示词，仅作会话级覆盖：留空=用 Agent 模板）</label>
-          <textarea v-model="form.system" rows="3" placeholder="留空=用所选 Agent 的模板"></textarea>
-        </div>
-        <div class="field full">
-          <label><b>model</b>（留空=服务端配置）</label>
-          <input v-model="form.model" placeholder="如 glm-5-3-flash-260828">
-        </div>
-        <div class="field"><label><b>temperature</b> 0~2</label><input type="number" step="0.1" v-model="form.temperature" placeholder="默认 1"></div>
-        <div class="field"><label><b>top_p</b> 0~1</label><input type="number" step="0.05" v-model="form.top_p" placeholder="默认 1"></div>
-        <div class="field"><label><b>max_tokens</b></label><input type="number" step="1" v-model="form.max_tokens" placeholder="默认=模型上限"></div>
-        <div class="field"><label><b>n</b> 候选数</label><input type="number" step="1" v-model="form.n" placeholder="默认 1"></div>
-        <div class="field"><label><b>presence_penalty</b> -2~2</label><input type="number" step="0.1" v-model="form.presence_penalty" placeholder="默认 0"></div>
-        <div class="field"><label><b>frequency_penalty</b> -2~2</label><input type="number" step="0.1" v-model="form.frequency_penalty" placeholder="默认 0"></div>
-        <div class="field"><label><b>seed</b> 近似确定性</label><input type="number" step="1" v-model="form.seed" placeholder="不传"></div>
-        <div class="field"><label><b>stop</b> 逗号分隔</label><input v-model="form.stop" placeholder="如 。,###"></div>
-      </div>
+      </n-form>
       <div class="p-actions">
-        <button class="btn" @click="clear">全部清空</button>
-        <button class="btn primary" @click="apply">应用到后续请求</button>
+        <n-button @click="clear">全部清空</n-button>
+        <n-button type="primary" @click="apply">应用到后续请求</n-button>
       </div>
     </div>
   `,
   setup() {
     const form = ref({});
     return { state, form, PARAM_ID_LIST };
+  },
+  computed: {
+    agentOptions() {
+      return state.agents.map((a) => ({ label: a.name + (a.builtin ? '（内置）' : ''), value: a.id }));
+    },
   },
   mounted() {
     this.sync();

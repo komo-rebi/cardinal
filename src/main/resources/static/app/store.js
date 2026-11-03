@@ -11,6 +11,7 @@
 import { reactive, computed } from './vue.js';
 import { api } from './api.js';
 import { nowTime, shiftTime, extractCallSystem } from './utils.js';
+import { message } from './naive.js';
 
 const CFG_KEY = 'study-pi.params';
 const UI_KEY = 'study-pi.ui';
@@ -111,12 +112,11 @@ export function toggleSidebar() {
   localStorage.setItem(UI_KEY, JSON.stringify({ sidebarOpen: state.sidebarOpen }));
 }
 
-// ---------- toast ----------
-let toastTimer = null;
+// ---------- toast（用 naive-ui 的独立 message API，不需在组件树里挂 provider） ----------
 export function notify(text, kind = 'info') {
-  state.toast = { text, kind };
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { state.toast = null; }, 2600);
+  if (kind === 'error') message.error(text);
+  else if (kind === 'ok') message.success(text);
+  else message.info(text);
 }
 
 // ---------- 数据加载 ----------

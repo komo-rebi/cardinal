@@ -15,39 +15,66 @@ import { initMarkdown, paintMarkdown } from './utils.js';
 import { Sidebar, TopBar, MessageFlow, Composer } from './components/shell.js';
 import { TraceView } from './components/trace.js';
 import { Drawer, AgentPanel, ToolPanel, SettingsPanel } from './components/panels.js';
+import {
+  NAlert, NButton, NCard, NConfigProvider, NDrawer, NDrawerContent, NEmpty, NForm, NFormItem,
+  NInput, NMessageProvider, NSelect, NSpin, NSwitch, NTag, NTooltip,
+  themeOverrides,
+} from './naive.js';
 
 const App = {
   template: `
-    <div class="app-shell" :class="{ 'sb-closed': !state.sidebarOpen }">
-      <Sidebar />
-      <div v-if="state.sidebarOpen" class="sb-scrim" @click="toggleSidebar()"></div>
-      <main class="main">
-        <TopBar />
-        <nav class="view-tabs">
-          <button class="view-tab" :class="{ active: state.activeTab === 'chat' }" @click="state.activeTab = 'chat'">对话</button>
-          <button class="view-tab" :class="{ active: state.activeTab === 'trace' }" @click="state.activeTab = 'trace'">调用链</button>
-        </nav>
+    <n-config-provider :theme-overrides="themeOverrides">
+      <n-message-provider>
+        <div class="app-shell" :class="{ 'sb-closed': !state.sidebarOpen }">
+          <Sidebar />
+          <div v-if="state.sidebarOpen" class="sb-scrim" @click="toggleSidebar()"></div>
+          <main class="main">
+            <TopBar />
+            <!-- 视图 Tab：手写（naive-ui 2.45.3 的 n-tab-pane 的 tab prop 不渲染，最小例子也复现） -->
+            <nav class="view-tabs" role="tablist">
+              <button class="view-tab" :class="{ active: state.activeTab === 'chat' }"
+                      @click="state.activeTab = 'chat'">对话</button>
+              <button class="view-tab" :class="{ active: state.activeTab === 'trace' }"
+                      @click="state.activeTab = 'trace'">调用链</button>
+            </nav>
 
-        <section class="content">
-          <MessageFlow v-if="state.activeTab === 'chat'" />
-          <TraceView v-else />
-        </section>
+            <section class="content">
+              <MessageFlow v-if="state.activeTab === 'chat'" />
+              <TraceView v-else />
+            </section>
 
-        <Composer v-if="state.activeTab === 'chat'" />
-      </main>
+            <Composer v-if="state.activeTab === 'chat'" />
+          </main>
 
-      <Drawer />
-      <transition name="toast">
-        <div v-if="state.toast" class="toast" :class="state.toast.kind">{{ state.toast.text }}</div>
-      </transition>
-    </div>
+          <Drawer />
+        </div>
+      </n-message-provider>
+    </n-config-provider>
   `,
   setup() {
-    return { state, toggleSidebar };
+    return { state, toggleSidebar, themeOverrides };
   },
 };
 
 const app = createApp(App);
+
+// 通用控件走 naive-ui（组件库）；骨架（布局/消息流/工具卡片）保持手写——组件库给不了 agent 界面的形态
+app.component('NAlert', NAlert);
+app.component('NButton', NButton);
+app.component('NCard', NCard);
+app.component('NDrawer', NDrawer);
+app.component('NDrawerContent', NDrawerContent);
+app.component('NEmpty', NEmpty);
+app.component('NForm', NForm);
+app.component('NFormItem', NFormItem);
+app.component('NInput', NInput);
+app.component('NMessageProvider', NMessageProvider);
+app.component('NSelect', NSelect);
+app.component('NSpin', NSpin);
+app.component('NSwitch', NSwitch);
+app.component('NTag', NTag);
+app.component('NTooltip', NTooltip);
+app.component('NConfigProvider', NConfigProvider);
 
 // v-md 指令：把 markdown 文本渲染成安全 HTML（marked + DOMPurify + 代码高亮）
 app.directive('md', {

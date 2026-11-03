@@ -6,6 +6,13 @@ server:
 spring:
   application:
     name: java-agent
+  web:
+    resources:
+      # 前端开发期禁用缓存：ES Module 内部的 import（app/api.js 等）不带版本号，
+      # 被浏览器缓存后会出现“改了前端不生效 / 页面报奇怪错”的灵异现象（开发时排查成本极高）
+      cache:
+        cachecontrol:
+          no-cache: true
   datasource:
     # 会话存储库（local-infra 共享栈 postgres:5432，库 study_agent，账号 study）。连接值在 .env 里：DB_URL/DB_USERNAME/DB_PASSWORD
     url: ${DB_URL:jdbc:postgresql://localhost:5432/study_agent}
