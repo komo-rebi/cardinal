@@ -65,15 +65,15 @@ export const Sidebar = {
       </div>
 
       <div class="sb-foot">
-        <button class="sb-link" @click="state.panel = 'agents'">
+        <button class="sb-link" :class="{ active: state.view === 'agents' }" @click="state.view = 'agents'">
           <span class="ico">🤖</span><span class="lbl">{{ agentLabel }}</span>
           <span class="chip">{{ state.agents.length }}</span>
         </button>
-        <button class="sb-link" @click="state.panel = 'tools'">
+        <button class="sb-link" :class="{ active: state.view === 'tools' }" @click="state.view = 'tools'">
           <span class="ico">🧰</span><span class="lbl">工具</span>
           <span class="chip">{{ enabledToolCount }}</span>
         </button>
-        <button class="sb-link" @click="state.panel = 'settings'">
+        <button class="sb-link" :class="{ active: state.view === 'settings' }" @click="state.view = 'settings'">
           <span class="ico">⚙️</span><span class="lbl">模型与参数</span>
           <span class="chip" v-if="activeParams.length">{{ activeParams.length }}</span>
         </button>
@@ -111,11 +111,14 @@ export const TopBar = {
       <button class="icon-btn" @click="toggleSidebar()" :title="state.sidebarOpen ? '收起侧栏' : '展开侧栏'">☰</button>
       <div class="tb-title">{{ title }}</div>
       <div class="tb-right">
-        <span class="sid-chip" v-if="state.currentSessionId" title="点击复制会话 ID" @click="copyId">ID {{ state.currentSessionId.slice(0,8) }}…</span>
-        <div class="model-pick">
-          <span class="ico">🧠</span>
-          <n-select v-model:value="modelSel" :options="modelOptions" size="small" :consistent-menu-width="false" />
-        </div>
+        <template v-if="isChatView">
+          <span class="sid-chip" v-if="state.currentSessionId" title="点击复制会话 ID" @click="copyId">ID {{ state.currentSessionId.slice(0,8) }}…</span>
+          <div class="model-pick">
+            <span class="ico">🧠</span>
+            <n-select v-model:value="modelSel" :options="modelOptions" size="small" :consistent-menu-width="false" />
+          </div>
+        </template>
+        <n-button v-else size="small" quaternary @click="state.view = 'chat'">← 返回对话</n-button>
       </div>
     </header>
   `,
@@ -141,9 +144,17 @@ export const TopBar = {
       return opts;
     },
     title() {
+      const view = this.state.view;
+      if (view === 'agents') return '🤖 Agent 管理';
+      if (view === 'tools') return '🧰 工具管理';
+      if (view === 'settings') return '⚙️ 模型与参数';
+      if (view === 'trace') return '调用链';
       if (!state.currentSessionId) return '新对话';
       const first = state.messages.find((m) => m.role === 'user');
       return first ? String(first.content).slice(0, 30) : '新对话';
+    },
+    isChatView() {
+      return this.state.view === 'chat' || this.state.view === 'trace';
     },
   },
   methods: {
@@ -240,7 +251,7 @@ export const MessageFlow = {
       return out;
     },
     goTrace(i) {
-      state.activeTab = 'trace';
+      state.view = 'trace';
       state.focusIdx = i;
     },
     ask(s) { window.dispatchEvent(new CustomEvent('ask', { detail: s })); },

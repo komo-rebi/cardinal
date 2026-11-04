@@ -14,9 +14,9 @@ import { state, loadConfig, loadUi, loadSessions, loadAgents, loadTools, notify,
 import { initMarkdown, paintMarkdown } from './utils.js';
 import { Sidebar, TopBar, MessageFlow, Composer } from './components/shell.js';
 import { TraceView } from './components/trace.js';
-import { Drawer, AgentPanel, ToolPanel, SettingsPanel } from './components/panels.js';
+import { AgentPanel, ToolPanel, SettingsPanel } from './components/panels.js';
 import {
-  NAlert, NButton, NCard, NConfigProvider, NDrawer, NDrawerContent, NEmpty, NForm, NFormItem,
+  NAlert, NButton, NCard, NConfigProvider, NEmpty, NForm, NFormItem,
   NInput, NMessageProvider, NSelect, NSpin, NSwitch, NTag, NTooltip,
   themeOverrides,
 } from './naive.js';
@@ -30,29 +30,33 @@ const App = {
           <div v-if="state.sidebarOpen" class="sb-scrim" @click="toggleSidebar()"></div>
           <main class="main">
             <TopBar />
-            <!-- 视图 Tab：手写（naive-ui 2.45.3 的 n-tab-pane 的 tab prop 不渲染，最小例子也复现） -->
-            <nav class="view-tabs" role="tablist">
-              <button class="view-tab" :class="{ active: state.activeTab === 'chat' }"
-                      @click="state.activeTab = 'chat'">对话</button>
-              <button class="view-tab" :class="{ active: state.activeTab === 'trace' }"
-                      @click="state.activeTab = 'trace'">调用链</button>
+            <!-- 对话/调用链两个视图共用 Tab；管理页是独立整页（无 Tab） -->
+            <nav v-if="isChatView" class="view-tabs" role="tablist">
+              <button class="view-tab" :class="{ active: state.view === 'chat' }"
+                      @click="state.view = 'chat'">对话</button>
+              <button class="view-tab" :class="{ active: state.view === 'trace' }"
+                      @click="state.view = 'trace'">调用链</button>
             </nav>
 
-            <section class="content">
-              <MessageFlow v-if="state.activeTab === 'chat'" />
-              <TraceView v-else />
+            <section class="content" :class="{ 'content-page': !isChatView }">
+              <MessageFlow v-if="state.view === 'chat'" />
+              <TraceView v-else-if="state.view === 'trace'" />
+              <AgentPanel v-else-if="state.view === 'agents'" />
+              <ToolPanel v-else-if="state.view === 'tools'" />
+              <SettingsPanel v-else-if="state.view === 'settings'" />
             </section>
 
-            <Composer v-if="state.activeTab === 'chat'" />
+            <Composer v-if="state.view === 'chat'" />
           </main>
-
-          <Drawer />
         </div>
       </n-message-provider>
     </n-config-provider>
   `,
   setup() {
     return { state, toggleSidebar, themeOverrides };
+  },
+  computed: {
+    isChatView() { return this.state.view === 'chat' || this.state.view === 'trace'; },
   },
 };
 
@@ -62,11 +66,7 @@ const app = createApp(App);
 app.component('NAlert', NAlert);
 app.component('NButton', NButton);
 app.component('NCard', NCard);
-app.component('NDrawer', NDrawer);
-app.component('NDrawerContent', NDrawerContent);
 app.component('NEmpty', NEmpty);
-app.component('NForm', NForm);
-app.component('NFormItem', NFormItem);
 app.component('NInput', NInput);
 app.component('NMessageProvider', NMessageProvider);
 app.component('NSelect', NSelect);
@@ -75,6 +75,8 @@ app.component('NSwitch', NSwitch);
 app.component('NTag', NTag);
 app.component('NTooltip', NTooltip);
 app.component('NConfigProvider', NConfigProvider);
+app.component('NForm', NForm);
+app.component('NFormItem', NFormItem);
 
 // v-md 指令：把 markdown 文本渲染成安全 HTML（marked + DOMPurify + 代码高亮）
 app.directive('md', {
@@ -94,7 +96,6 @@ app.component('TopBar', TopBar);
 app.component('MessageFlow', MessageFlow);
 app.component('Composer', Composer);
 app.component('TraceView', TraceView);
-app.component('Drawer', Drawer);
 app.component('AgentPanel', AgentPanel);
 app.component('ToolPanel', ToolPanel);
 app.component('SettingsPanel', SettingsPanel);

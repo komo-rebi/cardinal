@@ -29,8 +29,9 @@ export const state = reactive({
   messages: [],
   sending: false,
 
-  // 视图
-  activeTab: 'chat', // 'chat' | 'trace'
+  // 视图（整页切换，参考 deepseek harness：侧栏保留，主区域整页换）
+  // chat=对话 · trace=调用链 · agents/tools/settings=管理页
+  view: 'chat',
   focusIdx: null, // 从气泡跳到调用链时定位的消息下标
   sidebarOpen: true,
   search: '',
@@ -40,7 +41,6 @@ export const state = reactive({
   agents: [],
   tools: [],
   newAgentId: 'default', // 新会话默认 agent
-  panel: null, // null | 'agents' | 'tools' | 'settings'
 
   // 瞬时提示（右下角 toast）
   toast: null,
@@ -158,6 +158,7 @@ export async function openSession(id) {
     const data = await api.session(id);
     state.currentSessionId = data.sessionId;
     state.currentAgentId = data.agentId || 'default';
+    state.view = 'chat'; // 打开会话即回到对话页
     state.messages = (data.messages || []).map((m) => ({
       role: m.role,
       content: m.content,
@@ -180,7 +181,7 @@ export function newSession() {
   state.currentSessionId = null;
   state.currentAgentId = null;
   state.messages = [];
-  state.activeTab = 'chat';
+  state.view = 'chat';
   state.focusIdx = null;
 }
 
