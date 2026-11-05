@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.format.DateTimeFormatter;
@@ -65,6 +66,8 @@ public class ChatController {
             String sessionId,
             /** 必填：用户这一轮的问题，作为 messages[1]。空白 → 400。 */
             String message,
+            /** 可选：操作者身份。null/空 → 本机默认用户 u_local（无登录时代由调用方声明，登录引入后改为从凭据解析）。 */
+            String userId,
             /** 可选：模型 ID。null/空 → 用 application.yml 的 llm.model。换模型可现场对比能力/价格。 */
             String model,
             /**
@@ -147,8 +150,11 @@ public class ChatController {
             return ResponseEntity.badRequest().body(new ErrorMessage("message 不能为空"));
         }
         try {
-            ChatAppService.AskResult result = chatService.askInSession(request.message(), toOptions(request), request.sessionId());
+            ChatAppService.AskResult result = chatService.askInSession(request.message(), toOptions(request), request.sessionId(), request.userId());
             return ResponseEntity.ok(toReply(result));
+        } catch (NoSuchElementException e) {
+            // 归属校验/会话不存在：404 语义（不泄露存在性），不能落到下面的 502
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage(e.getMessage()));
         } catch (RuntimeException e) {
             // 完整堆栈已由下层日志记录，这里给调用方一个简短原因
             log.error("[web] /api/chat 处理失败: {}", e.getMessage());
@@ -204,12 +210,14 @@ public class ChatController {
     }
 
     @PostMapping("/api/sessions/{id}/agent")
-    public ResponseEntity<Object> switchAgent(@PathVariable String id, @RequestBody SwitchAgentRequest request) {
+    public ResponseEntity<Object> switchAgent(@PathVariable String id,
+                                              @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId,
+                                              @RequestBody SwitchAgentRequest request) {
         if (request == null || request.agentId() == null || request.agentId().isBlank()) {
             return ResponseEntity.badRequest().body(new ErrorMessage("agentId 不能为空"));
         }
         try {
-            return ResponseEntity.ok(chatService.switchAgent(id, request.agentId()));
+            return ResponseEntity.ok(chatService.switchAgent(id, request.agentId(), userId));
         } catch (NoSuchElementException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage(e.getMessage()));
         } catch (IllegalArgumentException e) {
@@ -217,32 +225,36 @@ public class ChatController {
         }
     }
 
-    /** 会话列表（侧栏）：按最近更新排序。 */
+    /** 会话列表（侧栏）：仅该用户的（user_id 过滤）。 */
     @GetMapping("/api/sessions")
-    public List<ChatSessionRepository.SessionView> sessions() {
-        return store.listSessions();
+    public List<ChatSessionRepository.SessionView> sessions(
+            @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+        return chatService.listSessions(userId);
     }
 
-    /** 归档会话（软删除：侧栏消失，数据保留，可恢复）。 */
+    /** 归档会话（软删除：侧栏消失，数据保留，可恢复）。仅归属者可操作。 */
     @DeleteMapping("/api/sessions/{id}")
-    public ResponseEntity<Object> archiveSession(@PathVariable String id) {
-        return store.archiveSession(id)
+    public ResponseEntity<Object> archiveSession(@PathVariable String id,
+                                                 @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+        return chatService.archiveSession(id, userId)
                 ? ResponseEntity.ok(Map.of("archived", true, "id", id))
                 : ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
     }
 
-    /** 恢复归档会话。 */
+    /** 恢复归档会话（仅归属者可操作）。 */
     @PostMapping("/api/sessions/{id}/restore")
-    public ResponseEntity<Object> restoreSession(@PathVariable String id) {
-        return store.restoreSession(id)
+    public ResponseEntity<Object> restoreSession(@PathVariable String id,
+                                                 @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+        return chatService.restoreSession(id, userId)
                 ? ResponseEntity.ok(Map.of("archived", false, "id", id))
                 : ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
     }
 
-    /** 会话详情：头部 + 全部消息。字段名与 AskReply 子集对齐，前端同一套渲染逻辑复用。 */
+    /** 会话详情：头部 + 全部消息。仅归属者可见（否则 404）。字段名与 AskReply 子集对齐，前端同一套渲染逻辑复用。 */
     @GetMapping("/api/sessions/{id}")
-    public ResponseEntity<Object> session(@PathVariable String id) {
-        ChatSessionRepository.SessionDetail detail = store.getSession(id);
+    public ResponseEntity<Object> session(@PathVariable String id,
+                                          @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+        ChatSessionRepository.SessionDetail detail = chatService.getSession(id, userId);
         if (detail == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
         }

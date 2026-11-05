@@ -81,6 +81,9 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         // agent 绑定 + 会话级人设覆盖（旧数据自动得 default，历史会话行为不变）
         jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS agent_id VARCHAR(36) NOT NULL DEFAULT '" + DEFAULT_AGENT_ID + "'");
         jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS system_prompt TEXT");
+        // 多用户归属（User 聚合落地）：旧数据全部归 u_local 本机用户，行为不变
+        jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS user_id VARCHAR(64) NOT NULL DEFAULT '" + com.study.agent.chat.domain.model.User.LOCAL_ID + "'");
+        jdbc.execute("CREATE INDEX IF NOT EXISTS idx_session_user ON chat_session (user_id, updated_at DESC)");
         jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS chat_message (
                     id                BIGSERIAL    PRIMARY KEY,
@@ -108,17 +111,18 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
      * 新建会话；标题取首句前 30 字；只存 agent_id 引用（agentId 空 → default；覆盖空 → 不存，实时取 agent 模板）。
      * 之后的轮次从库读（findSystemPrompt），不再随每次请求的参数变——"会话选 agent 发起"的落地点。
      */
-    public String createSession(String firstQuestion, String agentId, String systemPromptOverride) {
+    public String createSession(String firstQuestion, String agentId, String systemPromptOverride, String userId) {
         String id = UUID.randomUUID().toString();
         String title = truncateTitle(firstQuestion);
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("""
-                INSERT INTO chat_session (id, title, agent_id, system_prompt, created_at, updated_at)
-                VALUES (?,?,?,?,?,?)""",
+                INSERT INTO chat_session (id, title, agent_id, system_prompt, created_at, updated_at, user_id)
+                VALUES (?,?,?,?,?,?,?)""",
                 id, title,
                 isBlank(agentId) ? DEFAULT_AGENT_ID : agentId,
                 isBlank(systemPromptOverride) ? null : systemPromptOverride.strip(),
-                now, now);
+                now, now,
+                isBlank(userId) ? com.study.agent.chat.domain.model.User.LOCAL_ID : userId);
         return id;
     }
 
@@ -200,8 +204,8 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         touchSession(sessionId);
     }
 
-    /** 会话列表（含已归档，前端分组渲染）：归档的在后，组内按最近更新排序；带当前绑定 agent（实时引用）。 */
-    public List<SessionView> listSessions() {
+    /** 会话列表（含已归档，前端分组渲染）：仅该用户的；归档在后，组内按最近更新排序；带当前绑定 agent（实时引用）。 */
+    public List<SessionView> listSessions(String userId) {
         return jdbc.query("""
                 SELECT s.id, s.title, s.updated_at, s.archived, s.agent_id,
                        COALESCE(a.name, s.agent_id) AS agent_name,
@@ -209,22 +213,32 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                 FROM chat_session s
                 LEFT JOIN chat_message m ON m.session_id = s.id
                 LEFT JOIN agent a ON a.id = s.agent_id
+                WHERE s.user_id = ?
                 GROUP BY s.id, s.title, s.updated_at, s.archived, s.agent_id, a.name
                 ORDER BY s.archived ASC, s.updated_at DESC""",
                 (rs, i) -> new SessionView(
                         rs.getString("id"), rs.getString("title"),
                         rs.getTimestamp("updated_at").toLocalDateTime(), rs.getInt("message_count"),
-                        rs.getBoolean("archived"), rs.getString("agent_id"), rs.getString("agent_name")));
+                        rs.getBoolean("archived"), rs.getString("agent_id"), rs.getString("agent_name")),
+                userId);
     }
 
-    /** 归档会话（软删除）。返回是否命中。 */
-    public boolean archiveSession(String sessionId) {
-        return jdbc.update("UPDATE chat_session SET archived = TRUE WHERE id = ?", sessionId) > 0;
+    /** 归档会话（软删除）。仅命中属于该用户的会话。返回是否命中。 */
+    public boolean archiveSession(String sessionId, String userId) {
+        return jdbc.update("UPDATE chat_session SET archived = TRUE WHERE id = ? AND user_id = ?", sessionId, userId) > 0;
     }
 
-    /** 恢复归档会话。返回是否命中。 */
-    public boolean restoreSession(String sessionId) {
-        return jdbc.update("UPDATE chat_session SET archived = FALSE WHERE id = ?", sessionId) > 0;
+    /** 恢复归档会话。仅命中属于该用户的会话。返回是否命中。 */
+    public boolean restoreSession(String sessionId, String userId) {
+        return jdbc.update("UPDATE chat_session SET archived = FALSE WHERE id = ? AND user_id = ?", sessionId, userId) > 0;
+    }
+
+    /** 会话归属者（user_id）；会话不存在返回 null。 */
+    public String findOwner(String sessionId) {
+        List<String> rows = jdbc.query(
+                "SELECT user_id FROM chat_session WHERE id = ?",
+                (rs, i) -> rs.getString("user_id"), sessionId);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     /** 取最近 limit 条历史（只 role+content），正序返回。

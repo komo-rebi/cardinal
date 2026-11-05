@@ -142,14 +142,22 @@ public class ChatAppService {
      * 与 {@link #doAsk} 分开：CLI 一次性问答不应在数据库留会话。
      * 保存失败不挼住对话：回复照常返回，错误进日志（存储故障不该让消息丢在界面上）。
      */
-    public AskResult askInSession(String userInput, AskOptions options, String sessionId) {
+    public AskResult askInSession(String userInput, AskOptions options, String sessionId, String userId) {
+        String uid = normalizeUser(userId);
         boolean newSession = sessionId == null || sessionId.isBlank();
+        if (!newSession) {
+            // 多用户边界：旧会话先验归属。不存在与“不是你的”同报 404——不泄露存在性
+            String owner = store.findOwner(sessionId);
+            if (owner == null || !owner.equals(uid)) {
+                throw new java.util.NoSuchElementException("会话不存在: " + sessionId);
+            }
+        }
         String sid = newSession
-                ? store.createSession(userInput, options.agentId(), options.systemPrompt())
+                ? store.createSession(userInput, options.agentId(), options.systemPrompt(), uid)
                 : sessionId;
         // 续轮可切 agent（DSH agentPreset.select 语义）：请求带 agentId 且与当前不同 → 重组并留痕，相同则幂等跳过
         if (!newSession && !isBlank(options.agentId())) {
-            switchAgent(sid, options.agentId());
+            switchAgent(sid, options.agentId(), uid);
         }
         log.info("[chat] 提问: {}, 参数: model={}, temperature={}, topP={}, maxTokens={}, n={}, stop={}, seed={}",
                 userInput, options.model(), options.temperature(), options.topP(), options.maxTokens(), options.n(),
@@ -193,7 +201,12 @@ public class ChatAppService {
      * 幂等：目标与当前相同则不动不留痕（event 返回 null）。
      * 会话不存在 / agent 不存在抛 {@link java.util.NoSuchElementException}，由接口层转 404。
      */
-    public AgentSwitchResult switchAgent(String sessionId, String agentId) {
+    public AgentSwitchResult switchAgent(String sessionId, String agentId, String userId) {
+        String uid = normalizeUser(userId);
+        String owner = store.findOwner(sessionId);
+        if (owner == null || !owner.equals(uid)) {
+            throw new java.util.NoSuchElementException("会话不存在: " + sessionId);
+        }
         if (isBlank(agentId)) {
             throw new IllegalArgumentException("agentId 不能为空");
         }
@@ -222,6 +235,36 @@ public class ChatAppService {
         log.info("[chat] 切换 agent sessionId={} {} -> {}", sessionId, current.agentId(), targetId);
         // 切换时清了会话级覆盖，新政效人设即新 agent 的模板
         return new AgentSwitchResult(sessionId, targetId, target.name(), target.systemPrompt(), event);
+    }
+
+    /** 会话列表（仅该用户的，多用户边界第二条：看不到别人的）。 */
+    public List<ChatSessionRepository.SessionView> listSessions(String userId) {
+        return store.listSessions(normalizeUser(userId));
+    }
+
+    /** 归档会话（仅归属者可操作，多用户边界第三条）。返回是否命中。 */
+    public boolean archiveSession(String sessionId, String userId) {
+        return store.archiveSession(sessionId, normalizeUser(userId));
+    }
+
+    /** 恢复归档会话（仅归属者可操作）。返回是否命中。 */
+    public boolean restoreSession(String sessionId, String userId) {
+        return store.restoreSession(sessionId, normalizeUser(userId));
+    }
+
+    /** 会话详情（仅归属者可见：不存在与不是你的同样返回 null → 404，不泄露存在性）。 */
+    public ChatSessionRepository.SessionDetail getSession(String sessionId, String userId) {
+        String uid = normalizeUser(userId);
+        String owner = store.findOwner(sessionId);
+        if (owner == null || !owner.equals(uid)) {
+            return null;
+        }
+        return store.getSession(sessionId);
+    }
+
+    /** userId 缺省归一：空白 → 本机默认用户（无登录时代的隐式身份显式化）。 */
+    private static String normalizeUser(String userId) {
+        return isBlank(userId) ? com.study.agent.chat.domain.model.User.LOCAL_ID : userId.strip();
     }
 
     /**

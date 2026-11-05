@@ -30,8 +30,9 @@ public interface ChatSessionRepository {
      *
      * @param agentId             绑定的 agent，null/空 → 内置 default
      * @param systemPromptOverride 会话级人设覆盖，null/空 → 用 agent 的；切换 agent 时被清除
+     * @param userId              归属用户（创建时定型，之后不可变）——多用户边界的第一条：会话知道主人是谁
      */
-    String createSession(String firstQuestion, String agentId, String systemPromptOverride);
+    String createSession(String firstQuestion, String agentId, String systemPromptOverride, String userId);
 
     /**
      * 切换会话绑定的 agent（DSH agentPreset.select 的落地点）：只改引用，历史/消息原地不动，
@@ -40,6 +41,9 @@ public interface ChatSessionRepository {
      * 返回是否命中（false = 会话不存在）。
      */
     boolean switchAgent(String sessionId, String agentId);
+
+    /** 会话归属者（user_id）；会话不存在返回 null——归属校验专用（比 getSession 轻量）。 */
+    String findOwner(String sessionId);
 
     /** 追加事件消息（role=event，切换 agent 等操作留痕；不进模型上下文、不占滑动窗口）。 */
     void appendEventMessage(String sessionId, String content, String metaJson);
@@ -50,14 +54,14 @@ public interface ChatSessionRepository {
     /** 追加 AI 回复消息（带统计与 trace 原文）。 */
     void appendAssistantMessage(String sessionId, AssistantTurn turn);
 
-    /** 会话列表（含已归档，前端分组渲染）：按最近更新排序。 */
-    List<SessionView> listSessions();
+    /** 会话列表（含已归档，前端分组渲染）：仅该用户的（user_id 过滤），按最近更新排序。 */
+    List<SessionView> listSessions(String userId);
 
-    /** 归档会话（软删除：数据保留，列表隐藏）。返回是否命中（false = 会话不存在）。 */
-    boolean archiveSession(String sessionId);
+    /** 归档会话（软删除：数据保留，列表隐藏）。仅命中属于该用户的会话。返回是否命中。 */
+    boolean archiveSession(String sessionId, String userId);
 
-    /** 恢复归档会话。返回是否命中。 */
-    boolean restoreSession(String sessionId);
+    /** 恢复归档会话。仅命中属于该用户的会话。返回是否命中。 */
+    boolean restoreSession(String sessionId, String userId);
 
     /**
      * 取会话生效的人设提示词：会话级覆盖 > agent 模板。
