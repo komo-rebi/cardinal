@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.study.agent.chat.domain.model.ChatResponse;
 import com.study.agent.chat.domain.model.LlmCallTrace;
+import com.study.agent.chat.domain.model.SessionUsage;
 import com.study.agent.chat.application.ChatAppService;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import org.slf4j.Logger;
@@ -155,6 +156,9 @@ public class ChatController {
         } catch (NoSuchElementException e) {
             // 归属校验/会话不存在：404 语义（不泄露存在性），不能落到下面的 502
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage(e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            // 请求参数非法（含 LlmChannel 模型-通道校验失败）：400 语义
+            return ResponseEntity.badRequest().body(new ErrorMessage(e.getMessage()));
         } catch (RuntimeException e) {
             // 完整堆栈已由下层日志记录，这里给调用方一个简短原因
             log.error("[web] /api/chat 处理失败: {}", e.getMessage());
@@ -267,6 +271,24 @@ public class ChatController {
                 "agentId", detail.session().agentId() == null ? "" : detail.session().agentId(),
                 "agentName", detail.session().agentName() == null ? "" : detail.session().agentName(),
                 "messages", messages));
+    }
+
+    /** 会话用量汇总（token 账本读模型，仅归属者可见）。 */
+    @GetMapping("/api/sessions/{id}/usage")
+    public ResponseEntity<Object> usage(@PathVariable String id,
+                                        @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+        SessionUsage usage = chatService.sessionUsage(id, userId);
+        if (usage == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
+        }
+        return ResponseEntity.ok(Map.of(
+                "sessionId", id,
+                "messages", usage.messageCount(),
+                "userMessages", usage.userMessages(),
+                "assistantMessages", usage.assistantMessages(),
+                "promptTokens", usage.promptTokens() == null ? 0 : usage.promptTokens(),
+                "completionTokens", usage.completionTokens() == null ? 0 : usage.completionTokens(),
+                "totalTokens", usage.totalTokens() == null ? 0 : usage.totalTokens()));
     }
 
     // 精确到秒：调用详情抽屉要用 createdAt 反推请求发出时刻（差 elapsedMillis），分钟级精度不够

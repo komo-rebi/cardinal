@@ -5,6 +5,11 @@ import com.study.agent.chat.domain.port.AgentRepository;
 import com.study.agent.chat.domain.port.ChatClient;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.model.ChatMessage;
+import com.study.agent.chat.domain.model.LlmChannel;
+import com.study.agent.chat.domain.model.SessionEvent;
+import com.study.agent.chat.domain.model.SessionUsage;
+import com.study.agent.chat.domain.model.Turn;
+import com.study.agent.chat.domain.model.TurnPolicy;
 import com.study.agent.chat.domain.model.Turn;
 import com.study.agent.chat.domain.model.ChatRequest;
 import com.study.agent.chat.domain.model.ChatResponse;
@@ -47,8 +52,14 @@ public class ChatAppService {
      */
     public static final int HISTORY_MAX_MESSAGES = 20;
 
-    /** 事件消息 metadata 的 type 常量（存进 event 消息 JSON；目前仅 agent_switch 一种，第二个事件出现时升级为枚举）。 */
-    public static final String EVENT_TYPE_AGENT_SWITCH = "agent_switch";
+    /**
+     * 事件 type 常量（向后兼容引用）：类型化后真值在 SessionEvent.EventType.AGENT_SWITCH.code()。
+     * 新增事件类型请加枚举值，不再加字符串常量。
+     *
+     * @deprecated 用 {@link SessionEvent.EventType#AGENT_SWITCH} 替代
+     */
+    @Deprecated(forRemoval = false)
+    public static final String EVENT_TYPE_AGENT_SWITCH = SessionEvent.EventType.AGENT_SWITCH.code();
 
     private final ChatClient chatClient; // 只依赖 Port，不依赖实现
     private final LlmProperties properties;
@@ -177,7 +188,7 @@ public class ChatAppService {
             log.error("[store] 保存用户消息失败 sessionId={}", sid, e);
         }
         AskResult result = doAsk(userInput, options, history, systemPrompt);
-        saveAssistantTurn(sid, result);
+        saveAssistantTurn(sid, result, systemPrompt);
         return new AskResult(
                 sid,
                 result.reply(),
@@ -227,11 +238,13 @@ public class ChatAppService {
             throw new java.util.NoSuchElementException("会话不存在: " + sessionId);
         }
         String event = "切换 Agent：" + current.agentName() + " → " + target.name();
-        // metadata 零消费方（前端只读 content），仅作操作留痕；Map.of 不接受 null → agentId 为空时用空串兜底（不能 String.valueOf，那会写入 "null" 字符串）
-        store.appendEventMessage(sessionId, event, toJsonSafe(java.util.Map.of(
-                "type", EVENT_TYPE_AGENT_SWITCH,
-                "fromAgentId", current.agentId() == null ? "" : current.agentId(),
-                "toAgentId", targetId)));
+        // 类型化领域事件（SessionEvent）：EventType.code 落入 params_json.type，历史数据结构不变（零消费方兼容）；
+        // Map.of 不接受 null → agentId 为空时用空串兜底（不能 String.valueOf，那会写入 "null" 字符串）
+        store.appendEvent(SessionEvent.now(sessionId, SessionEvent.EventType.AGENT_SWITCH, event,
+                java.util.Map.of(
+                        "type", SessionEvent.EventType.AGENT_SWITCH.code(),
+                        "fromAgentId", current.agentId() == null ? "" : current.agentId(),
+                        "toAgentId", targetId)));
         log.info("[chat] 切换 agent sessionId={} {} -> {}", sessionId, current.agentId(), targetId);
         // 切换时清了会话级覆盖，新政效人设即新 agent 的模板
         return new AgentSwitchResult(sessionId, targetId, target.name(), target.systemPrompt(), event);
@@ -262,6 +275,16 @@ public class ChatAppService {
         return store.getSession(sessionId);
     }
 
+    /** 会话用量汇总（仅归属者可见）：单跳 TokenUsage 值对象累计成的账本读模型。会话不存在返回 null。 */
+    public SessionUsage sessionUsage(String sessionId, String userId) {
+        String uid = normalizeUser(userId);
+        String owner = store.findOwner(sessionId);
+        if (owner == null || !owner.equals(uid)) {
+            return null;
+        }
+        return store.usageOf(sessionId);
+    }
+
     /** userId 缺省归一：空白 → 本机默认用户（无登录时代的隐式身份显式化）。 */
     private static String normalizeUser(String userId) {
         return isBlank(userId) ? com.study.agent.chat.domain.model.User.LOCAL_ID : userId.strip();
@@ -287,6 +310,10 @@ public class ChatAppService {
         List<Tool> enabledTools = toolRegistry.enabledTools();
         List<ToolDefinition> toolsForRequest = enabledTools.isEmpty() ? null
                 : enabledTools.stream().map(Tool::definition).toList();
+
+        // 领域不变量（LlmChannel 聚合）：模型 id 必须属于当前通道——配错在这里被人话报错拦截，
+        // 而不是发到上游等一句迷惑性的 "The API key doesn't exist"
+        properties.channel().validate(model);
 
         ChatRequest request = new ChatRequest(
                 model,
@@ -325,12 +352,14 @@ public class ChatAppService {
         // 现在 while 包住四拍，模型连点几张、连轮点单都执行，直到不再点单或达到轮次上限。
         List<ToolExecution> toolExecutions = new ArrayList<>();
         // Turn 状态机：RECEIVED → CALLING ↔ TOOL_EXECUTING → ANSWERED；跳与跳之间靠 snapshot 整体重发
+        // 轮次预算（TurnPolicy 值对象，内联魔法数字领域化）：防模型无限点单；
+        // 未来深度调研等模式可解析出不同 policy，不改流程代码
+        final TurnPolicy policy = TurnPolicy.defaults();
         int round = 0;
-        final int maxRounds = 5; // 预算兑底：防模型无限点单（4-1 的循环预算，先内联最小版）
         while (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
-            if (++round > maxRounds) {
+            if (++round > policy.maxRounds()) {
                 log.warn("[chat] 工具轮次已达上限 {}，剩余点单不再执行: {}",
-                        maxRounds,
+                        policy.maxRounds(),
                         response.message().toolCalls().stream().map(ToolCall::name).toList());
                 break;
             }
@@ -461,7 +490,7 @@ public class ChatAppService {
     }
 
     /** AI 回复入库；失败只记日志，不影响返回。params_json 对象化：{toolExecutions, timeline}（旧数据是纯数组，读侧兼容）。 */
-    private void saveAssistantTurn(String sessionId, AskResult result) {
+    private void saveAssistantTurn(String sessionId, AskResult result, String systemPromptSnapshot) {
         try {
             ChatResponse.TokenUsage u = result.usage();
             // 时间线补上“回复落库”这条（它在落库动作发生时才能记）
@@ -483,7 +512,11 @@ public class ChatAppService {
                     toJsonSafe(result.trace()),
                     toJsonSafe(java.util.Map.of("toolExecutions",
                             result.toolExecutions() == null ? List.of() : result.toolExecutions(),
-                            "timeline", timeline))));
+                            "timeline", timeline,
+                            // 轻量审计：回复落库时快照当时生效的人设（system 不入库、每轮现拼，
+                            // 不快照则"这条回复当时用的哪版人设"永远无法回答）；
+                            // 参数来自 askInSession（doAsk 返回的 result.systemPrompt 恒 null，不能用）
+                            "systemPrompt", systemPromptSnapshot == null ? "" : systemPromptSnapshot))));
         } catch (Exception e) {
             log.error("[store] 保存 AI 回复失败 sessionId={}", sessionId, e);
         }

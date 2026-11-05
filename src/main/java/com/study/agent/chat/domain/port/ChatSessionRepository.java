@@ -45,8 +45,8 @@ public interface ChatSessionRepository {
     /** 会话归属者（user_id）；会话不存在返回 null——归属校验专用（比 getSession 轻量）。 */
     String findOwner(String sessionId);
 
-    /** 追加事件消息（role=event，切换 agent 等操作留痕；不进模型上下文、不占滑动窗口）。 */
-    void appendEventMessage(String sessionId, String content, String metaJson);
+    /** 追加事件消息（agent 切换等操作留痕；不进模型上下文、不占滑动窗口）。类型化领域事件：meta 结构由 SessionEvent.payload 决定。 */
+    void appendEvent(com.study.agent.chat.domain.model.SessionEvent event);
 
     /** 追加用户消息（paramsSnapshot 为本轮参数快照，序列化后落库）。 */
     void appendUserMessage(String sessionId, String content, Object paramsSnapshot);
@@ -94,6 +94,9 @@ public interface ChatSessionRepository {
 
     /** 会话详情：会话信息 + 全部消息（按时间正序）。会话不存在返回 null。 */
     SessionDetail getSession(String sessionId);
+
+    /** 会话用量汇总（token 账本读模型，实时 SUM）。会话不存在返回 null。 */
+    com.study.agent.chat.domain.model.SessionUsage usageOf(String sessionId);
 
     /** AI 回复入库的入参（由应用服务组装，仓储不依赖领域服务类型）。paramsJson 写入 params_json 列（工具执行明细等）。 */
     record AssistantTurn(

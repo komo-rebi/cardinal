@@ -144,12 +144,43 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
      * metaJson 借用 params_json 列存（该列对 user 消息存参数快照，同为“大 JSON 整块存 TEXT 不解析不索引”）。
      * 目前零消费方（前端只读 content）；事件类型多了或出现结构化消费方时，再提统一事件信封（type + payload）。
      */
-    public void appendEventMessage(String sessionId, String content, String metaJson) {
+    public void appendEvent(com.study.agent.chat.domain.model.SessionEvent event) {
         jdbc.update("""
                 INSERT INTO chat_message (session_id, role, content, params_json, created_at)
                 VALUES (?,?,?,?,?)""",
-                sessionId, ROLE_EVENT, content, metaJson, LocalDateTime.now());
-        touchSession(sessionId);
+                event.sessionId(), ROLE_EVENT, event.content(), toJsonSafe(event.payload()), event.at());
+        touchSession(event.sessionId());
+    }
+
+    /** 会话用量汇总（token 账本读模型，实时 SUM）。会话不存在返回 null。 */
+    public com.study.agent.chat.domain.model.SessionUsage usageOf(String sessionId) {
+        return jdbc.query("""
+                SELECT COUNT(*) AS msgs,
+                       COUNT(*) FILTER (WHERE role = 'user') AS user_msgs,
+                       COUNT(*) FILTER (WHERE role = 'assistant') AS assistant_msgs,
+                       SUM(prompt_tokens) AS prompt_tokens,
+                       SUM(completion_tokens) AS completion_tokens,
+                       SUM(total_tokens) AS total_tokens
+                FROM chat_message WHERE session_id = ?""",
+                (rs, i) -> new com.study.agent.chat.domain.model.SessionUsage(
+                        rs.getInt("msgs"), rs.getInt("user_msgs"), rs.getInt("assistant_msgs"),
+                        intOrNull(rs, "prompt_tokens"), intOrNull(rs, "completion_tokens"),
+                        intOrNull(rs, "total_tokens")),
+                sessionId).stream().findFirst().orElse(null);
+    }
+
+    /** SUM(int) 在 PG JDBC 返回 Long（无行时 null），避免强转 ClassCastException。 */
+    private static Integer intOrNull(java.sql.ResultSet rs, String col) throws java.sql.SQLException {
+        long v = rs.getLong(col);
+        return rs.wasNull() ? null : (int) v;
+    }
+
+    private String toJsonSafe(Object value) {
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(value);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** 会话当前的 agent 绑定 + 生效人设（切换/续轮共用的一条 SQL）：会话覆盖 > agent 模板 > 内置默认。 */

@@ -32,4 +32,9 @@ public record LlmProperties(
                 .distinct()
                 .toList();
     }
+
+    /** 当前部署的 LLM 通道（LlmChannel 聚合）：endpoint + 模型清单一体化，供领域层校验"模型属于通道"不变量。 */
+    public com.study.agent.chat.domain.model.LlmChannel channel() {
+        return new com.study.agent.chat.domain.model.LlmChannel(baseUrl, baseUrl, modelCandidates());
+    }
 }
