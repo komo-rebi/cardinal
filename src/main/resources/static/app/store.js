@@ -169,8 +169,10 @@ export async function openSession(id) {
       usage: m.usage,
       finishReason: m.finishReason,
       trace: m.trace,
-      // 工具明细存在 params_json（数组 [{toolName,argumentsJson,result}]）；user 行 params 是对象，用 Array.isArray 防串
-      toolExecutions: Array.isArray(m.params) ? m.params : undefined,
+      // params_json 兼容两代格式：旧=纯数组（工具明细）；新={toolExecutions, timeline}（3-2 起含执行时间线）
+      // user 行 params 是对象（参数快照），用 Array.isArray 防串
+      toolExecutions: Array.isArray(m.params) ? m.params : (m.params && m.params.toolExecutions) || undefined,
+      timeline: Array.isArray(m.params) ? undefined : (m.params && m.params.timeline) || undefined,
     }));
   } catch (err) {
     notify('加载会话失败：' + err.message, 'error');
@@ -251,6 +253,7 @@ export async function send(text) {
       finishReason: data.finishReason,
       trace: data.trace,
       toolExecutions: data.toolExecutions,
+      timeline: data.timeline,
       createdAt: nowTime(),
       requestTime,
     });

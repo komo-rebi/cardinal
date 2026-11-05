@@ -375,3 +375,9 @@ body {
 @media (max-width: 860px) {
   .app-shell:not(.sb-closed) .sb-scrim { display: block; }
 }
+
+/* ---- 执行时间线（3-2 可观测性）：存储标注徽章 ---- */
+.tl-chip.storage.db { background: #dafbe1; color: #1a7f37; }
+.tl-chip.storage.log { background: #fff1c9; color: #9a6a00; }
+.tl-chip.storage.memory { background: #eaeef2; color: #6b7280; }
+.tl-entry summary { cursor: pointer; }

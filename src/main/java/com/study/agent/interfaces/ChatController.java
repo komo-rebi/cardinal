@@ -113,12 +113,19 @@ public class ChatController {
             String agentId,
             String agentName,
             /** 本轮工具执行明细（点单原文+结果原文，气泡内可折叠展示）；空 = 未用工具。 */
-            java.util.List<ToolExecView> toolExecutions
+            java.util.List<ToolExecView> toolExecutions,
+            /** 本轮完整执行时间线（多跳 LLM 调用/工具执行/落库动作，按发生顺序；含存储标注）。 */
+            java.util.List<TimelineView> timeline
     ) {
     }
 
     /** 单次工具执行视图：模型点单原文 + 执行结果原文。 */
     public record ToolExecView(String toolName, String argumentsJson, String result) {
+    }
+
+    /** 执行时间线视图：一条发生过的动作 + 它存在哪里（db/log/memory）。 */
+    public record TimelineView(
+            String at, String phase, String title, String storage, String storageNote, String detail) {
     }
 
     /** 用量视图。reasoningTokens 已包含在 completionTokens 里，缺失为 null。 */
@@ -186,6 +193,9 @@ public class ChatController {
                 result.agentName(),
                 result.toolExecutions() == null ? null : result.toolExecutions().stream()
                         .map(e -> new ToolExecView(e.toolName(), e.argumentsJson(), e.result()))
+                        .toList(),
+                result.timeline() == null ? null : result.timeline().stream()
+                        .map(t -> new TimelineView(t.at(), t.phase(), t.title(), t.storage(), t.storageNote(), t.detail()))
                         .toList());
     }
 

@@ -1,14 +1,23 @@
 /**
- * 调用链视图（trace）：会话消息流按时间正序平铺成一条链。
+ * 调用链视图（trace）：从"只显示最后一跳"升级为完整执行时间线（3-2 可观测性）。
  *
- * 结构（沿用旧版已被验证的表达）：
- * - 顶部统计条：提问次数 / 调用次数 / 总耗时 / 总 tokens
- * - 每次调用在回复行上方插一个「调用 #N」提示行，展开看 当次 system / 请求原文 / 响应原文
- * - event 行（切换 Agent 等留痕）也进链路：system 为什么变，时间线上要有因果
+ * 每轮提问的真实执行序列（由后端 TimelineEntry 按发生顺序提供）：
+ *   用户提问入库 → 模型调用 #1（请求/响应原文） → 工具执行（点单+结果）
+ *   → 模型调用 #2（回填后再问）→ … → AI 回复入库
+ *
+ * 每条标注存储位置：🟢 db = 已落库（数据库能查）；🟡 log = 仅应用日志；⚪ memory = 仅随响应返回。
+ * 排查问题的第一问"这个现象去哪查"，时间线直接给出答案。
  */
-import { ref, computed, watch, nextTick } from '../vue.js';
+import { computed, nextTick } from '../vue.js';
 import { state, normalizeCall, callSystem } from '../store.js';
 import { prettyJson, copyText } from '../utils.js';
+
+const PHASE_ICON = {
+  user_in: '👤',
+  llm_call: '🤖',
+  tool_exec: '🔧',
+  assistant_saved: '💾',
+};
 
 export const TraceView = {
   template: `
@@ -20,52 +29,64 @@ export const TraceView = {
       <template v-else>
         <div class="trace-stats">
           <span class="tl-chip">提问 {{ userCount }} 次</span>
-          <span class="tl-chip">调用 {{ calls.length }} 次</span>
+          <span class="tl-chip">模型调用 {{ llmCalls }} 次</span>
           <span class="tl-chip">上游总耗时 {{ (totalMs/1000).toFixed(2) }}s</span>
           <span class="tl-chip" v-if="totalTok">总 tokens {{ totalTok }}</span>
         </div>
 
         <div class="trace-list">
           <template v-for="(m, idx) in state.messages" :key="idx">
-            <!-- 调用提示行（assistant 回复之前） -->
-            <details v-if="m.role === 'assistant'" class="trace-call"
-                     :data-call-idx="idx" :open="focusIdx === idx" :ref="el => registerCall(idx, el)">
-              <summary>
-                <span class="role-badge call">调用 #{{ callNo(idx) }}</span>
-                <span class="sum">请求 / 响应原文</span>
-                <span class="tl-chip sys" :class="{ changed: isChanged(idx) }" v-if="sysOf(idx)"
-                      :title="sysOf(idx)">system: {{ brief(sysOf(idx)) }}</span>
-                <span class="tl-chip" v-if="httpOf(idx)">HTTP {{ httpOf(idx) }}</span>
-                <span class="tl-chip" v-if="elapsedOf(idx) != null">上游 {{ (elapsedOf(idx)/1000).toFixed(2) }}s</span>
-                <span class="tl-chip" v-if="tokOf(idx) != null">{{ tokOf(idx) }} tok</span>
-                <span class="tl-time">{{ timeOf(idx) }}</span>
-              </summary>
-              <div class="call-body">
-                <div class="raw-block">
-                  <div class="raw-head">当次 system（从请求原文解析）</div>
-                  <pre>{{ sysOf(idx) || '（该次调用未携带 system）' }}</pre>
-                </div>
-                <div class="raw-block">
-                  <div class="raw-head">请求原文（requestBody）
-                    <button class="copy-btn" @click.prevent="copyRaw(idx, 'requestBody')">复制</button>
+            <!-- assistant 行之前：本轮时间线（user_in / llm_call / tool_exec） -->
+            <template v-for="(e, ti) in beforeSaved(idx)" :key="idx + '-' + ti">
+              <details class="trace-call tl-entry" :data-call-idx="idx" :open="isOpen(idx, ti)">
+                <summary>
+                  <span class="role-badge call">{{ PHASE_ICON[e.phase] || '•' }} {{ e.title }}</span>
+                  <span class="tl-chip storage" :class="e.storage"
+                        :title="e.storageNote || ''">{{ storageLabel(e.storage) }}</span>
+                  <span class="tl-chip sys" v-if="sysOfEntry(e)" :title="sysOfEntry(e)">system: {{ brief(sysOfEntry(e)) }}</span>
+                  <span class="tl-chip" v-if="httpOfEntry(e)">HTTP {{ httpOfEntry(e) }}</span>
+                  <span class="tl-chip" v-if="elapsedOfEntry(e) != null">上游 {{ (elapsedOfEntry(e)/1000).toFixed(2) }}s</span>
+                  <span class="tl-chip" v-if="tokOfEntry(e) != null">{{ tokOfEntry(e) }} tok</span>
+                  <span class="tl-time">{{ shortTime(e.at) }}</span>
+                </summary>
+                <div class="call-body">
+                  <div class="raw-block" v-if="e.storageNote">
+                    <div class="raw-head">存储位置</div>
+                    <pre>{{ e.storageNote }}</pre>
                   </div>
-                  <pre>{{ rawOf(idx, 'requestBody') }}</pre>
-                </div>
-                <div class="raw-block">
-                  <div class="raw-head">响应原文（responseBody）
-                    <button class="copy-btn" @click.prevent="copyRaw(idx, 'responseBody')">复制</button>
+                  <div class="raw-block" v-if="e.detail">
+                    <div class="raw-head">
+                      {{ e.phase === 'llm_call' ? '调用原文（请求体 + 响应体）' : '点单原文与执行结果' }}
+                      <button class="copy-btn" @click.prevent="copyDetail(e)">复制</button>
+                    </div>
+                    <pre>{{ detailText(e) }}</pre>
                   </div>
-                  <pre>{{ rawOf(idx, 'responseBody') }}</pre>
+                  <div class="raw-block" v-if="!e.detail">
+                    <div class="raw-head">详情</div><pre>（该动作无协议原文）</pre>
+                  </div>
                 </div>
-              </div>
-            </details>
+              </details>
+            </template>
 
             <!-- 消息行 -->
             <div class="trace-line" :class="[m.role, { flash: focusIdx === idx }]">
               <span class="role-badge" :class="m.role">{{ m.role }}</span>
               <span class="content">{{ m.content }}</span>
+              <span class="tl-chip storage db" title="消息本体落库：chat_message 表">🟢 DB</span>
               <span class="tl-time">{{ m.createdAt || '' }}</span>
             </div>
+
+            <!-- assistant 行之后：assistant_saved（回复落库动作） -->
+            <details v-for="(e, ti) in savedOnly(idx)" :key="'s' + idx + '-' + ti" class="trace-call tl-entry">
+              <summary>
+                <span class="role-badge call">💾 {{ e.title }}</span>
+                <span class="tl-chip storage db" :title="e.storageNote">{{ storageLabel(e.storage) }}</span>
+                <span class="tl-time">{{ shortTime(e.at) }}</span>
+              </summary>
+              <div class="call-body"><div class="raw-block">
+                <div class="raw-head">存储位置</div><pre>{{ e.storageNote }}</pre>
+              </div></div>
+            </details>
           </template>
         </div>
       </template>
@@ -74,19 +95,31 @@ export const TraceView = {
   setup() {
     const callEls = new Map();
     const focusIdx = computed(() => state.focusIdx);
-    return { state, focusIdx, callEls, registerCall };
+    return { state, focusIdx, callEls, registerCall, PHASE_ICON };
     function registerCall(idx, el) {
       if (el) callEls.set(idx, el); else callEls.delete(idx);
     }
   },
   computed: {
-    calls() { return state.messages.filter((m) => m.role === 'assistant'); },
     userCount() { return state.messages.filter((m) => m.role === 'user').length; },
-    totalMs() { return this.calls.reduce((s, m) => s + ((m.trace && m.trace.elapsedMillis) || 0), 0); },
-    totalTok() { return this.calls.reduce((s, m) => s + ((m.usage && m.usage.totalTokens) || 0), 0); },
+    llmCalls() { return state.messages.reduce((s, m) => s + (m.timeline || []).filter((e) => e.phase === 'llm_call').length, 0); },
+    totalMs() {
+      // 优先从时间线累加（多跳真实总耗时）；旧会话无时间线回退到最后一跳 trace
+      let total = 0, usedTimeline = false;
+      for (const m of state.messages) {
+        const tl = m.timeline || [];
+        if (tl.some((e) => e.phase === 'llm_call')) {
+          usedTimeline = true;
+          for (const e of tl) if (e.phase === 'llm_call') total += this.elapsedOfEntry(e) || 0;
+        } else {
+          total += (m.trace && m.trace.elapsedMillis) || 0;
+        }
+      }
+      return usedTimeline ? total : state.messages.reduce((s, m) => s + ((m.trace && m.trace.elapsedMillis) || 0), 0);
+    },
+    totalTok() { return state.messages.reduce((s, m) => s + ((m.usage && m.usage.totalTokens) || 0), 0); },
   },
   watch: {
-    // 定位：从气泡「调用链」跳过来时滚动到对应节点
     'state.focusIdx': {
       async handler(idx) {
         if (idx == null) return;
@@ -98,39 +131,42 @@ export const TraceView = {
     },
   },
   methods: {
-    callNo(idx) {
-      // 第几次调用：按 assistant 出现顺序编号
-      let n = 0;
-      for (let i = 0; i <= idx; i++) if (state.messages[i].role === 'assistant') n++;
-      return n;
+    /** 该 assistant 消息携带的时间线中，落库标记之前的部分（user_in/llm_call/tool_exec）。 */
+    beforeSaved(idx) {
+      return (state.messages[idx].timeline || []).filter((e) => e.phase !== 'assistant_saved');
     },
-    sysOf(idx) { return callSystem(state.messages[idx]); },
-    isChanged(idx) {
-      // 与上一次调用的 system 不同 → 标黄（换 agent / 覆盖人设的因果可视化）
-      let prev = null;
-      for (let i = 0; i < idx; i++) {
-        if (state.messages[i].role === 'assistant') {
-          const s = callSystem(state.messages[i]);
-          if (s != null) prev = s;
-        }
+    savedOnly(idx) {
+      return (state.messages[idx].timeline || []).filter((e) => e.phase === 'assistant_saved');
+    },
+    /** 首轮默认展开（第 0 条时间线），其余折叠。 */
+    isOpen(idx, ti) { return state.focusIdx === idx || (idx === 0 && ti === 0); },
+    storageLabel(s) { return s === 'db' ? '🟢 已落库' : s === 'log' ? '🟡 仅日志' : '⚪ 仅内存'; },
+    shortTime(at) { return at ? String(at).slice(11, 19) : '—'; },
+    // llm_call 的 detail 是 LlmCallTrace JSON，顺带提取 system/http/耗时/tokens 展示在 summary
+    traceOfEntry(e) {
+      if (e.phase !== 'llm_call' || !e.detail) return null;
+      try { return JSON.parse(e.detail); } catch { return null; }
+    },
+    sysOfEntry(e) { const t = this.traceOfEntry(e); if (!t || !t.requestBody) return null; return callSystem({ trace: t }); },
+    httpOfEntry(e) { const t = this.traceOfEntry(e); return t ? t.httpStatus : null; },
+    elapsedOfEntry(e) { const t = this.traceOfEntry(e); return t ? t.elapsedMillis : null; },
+    tokOfEntry(e) {
+      const t = this.traceOfEntry(e);
+      if (!t || !t.responseBody) return null;
+      try { return JSON.parse(t.responseBody)?.usage?.total_tokens ?? null; } catch { return null; }
+    },
+    detailText(e) {
+      if (e.phase === 'llm_call') {
+        const t = this.traceOfEntry(e);
+        if (!t) return e.detail || '无数据';
+        return '── 请求原文（requestBody）──\n' + (t.requestBody ? prettyJson(t.requestBody) : '无')
+          + '\n\n── 响应原文（responseBody）──\n' + (t.responseBody ? prettyJson(t.responseBody) : '无');
       }
-      const cur = this.sysOf(idx);
-      return prev != null && cur != null && prev !== cur;
+      return prettyJson(e.detail) || '无数据';
+    },
+    async copyDetail(e) {
+      if (e.detail) await copyText(e.detail);
     },
     brief(s) { return s.length > 24 ? s.slice(0, 24) + '…' : s; },
-    httpOf(idx) { const t = state.messages[idx].trace; return t ? t.httpStatus : null; },
-    elapsedOf(idx) { return normalizeCall(state.messages[idx]).elapsed; },
-    tokOf(idx) { const u = state.messages[idx].usage; return u ? u.totalTokens : null; },
-    timeOf(idx) { return normalizeCall(state.messages[idx]).requestTime || '—'; },
-    rawOf(idx, key) {
-      const t = state.messages[idx].trace;
-      if (!t || !t[key]) return '无数据';
-      return prettyJson(t[key]);
-    },
-    async copyRaw(idx, key) {
-      const t = state.messages[idx].trace;
-      if (!t || !t[key]) return;
-      await copyText(t[key]);
-    },
   },
 };

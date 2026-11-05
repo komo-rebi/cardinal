@@ -10,6 +10,7 @@ import com.study.agent.chat.domain.model.ChatResponse;
 import com.study.agent.chat.domain.model.LlmCallTrace;
 import com.study.agent.chat.domain.model.ToolCall;
 import com.study.agent.chat.domain.model.ToolDefinition;
+import com.study.agent.chat.domain.model.TimelineEntry;
 import com.study.agent.chat.domain.model.ToolExecution;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.port.Tool;
@@ -107,8 +108,10 @@ public class ChatAppService {
             String systemPrompt,
             String agentId,
             String agentName,
-            /** 本轮工具执行明细（点单原文+结果原文；空 = 未用工具；3-1 单回合最多一轮）。 */
-            List<ToolExecution> toolExecutions
+            /** 本轮工具执行明细（点单原文+结果原文；空 = 未用工具）。 */
+            List<ToolExecution> toolExecutions,
+            /** 本轮完整执行时间线（多跳 LLM 调用/工具执行/落库动作，按发生顺序；含存储标注）。 */
+            List<TimelineEntry> timeline
     ) {
     }
 
@@ -179,7 +182,8 @@ public class ChatAppService {
                 systemPrompt,
                 binding == null ? null : binding.agentId(),
                 binding == null ? null : binding.agentName(),
-                result.toolExecutions());
+                result.toolExecutions(),
+                result.timeline());
     }
 
     /**
@@ -257,7 +261,18 @@ public class ChatAppService {
                 null,
                 toolsForRequest);
 
+        // ---- 执行时间线（可观测性）：每跳 LLM 调用/每次工具执行按发生顺序追加，标注存储位置 ----
+        // 排查问题的第一问永远是"这个现象去哪查"——时间线直接给出答案
+        List<TimelineEntry> timeline = new ArrayList<>();
+        timeline.add(TimelineEntry.now("user_in", "用户提问入库", TimelineEntry.DB,
+                "chat_message 表（user 行，提问原文 + 参数快照 params_json）",
+                null));
+
         ChatResponse response = chatClient.complete(request);
+        timeline.add(TimelineEntry.now("llm_call", "模型调用 #1", TimelineEntry.MEMORY,
+                "随响应返回前端 + 应用日志（不落库；最后一跳另存 trace_json）",
+                null));
+        timeline.set(timeline.size() - 1, withTraceDetail(timeline.get(timeline.size() - 1), response.trace()));
         log.info("[chat] 回复: finishReason={}, usage={}, 内容={}",
                 response.finishReason(), response.usage(), response.message().content());
 
@@ -303,6 +318,22 @@ public class ChatAppService {
                 log.info("[chat] 工具回填: {}({}) -> {}", call.name(), call.id(), abbreviate(result, 200));
             }
 
+            // 工具执行条目：点单原文+结果原文合并成一份详情；落库在 assistant 行 params_json
+            String toolDetail;
+            try {
+                toolDetail = toJsonSafe(response.message().toolCalls());
+            } catch (Exception ex) {
+                toolDetail = null;
+            }
+            String execDetail = toolDetail == null ? null : toolDetail + "\n---- 执行结果 ----\n"
+                    + toolExecutions.subList(toolExecutions.size() - response.message().toolCalls().size(), toolExecutions.size())
+                    .stream().map(e -> e.toolName() + " -> " + e.result()).collect(java.util.stream.Collectors.joining("\n"));
+            timeline.add(TimelineEntry.now("tool_exec",
+                    "工具执行 " + response.message().toolCalls().stream().map(ToolCall::name).toList(),
+                    TimelineEntry.DB,
+                    "chat_message 表（assistant 行 params_json 列，随回复落库）",
+                    execDetail));
+
             ChatRequest nextRequest = new ChatRequest(
                     model,
                     conversation,
@@ -317,6 +348,9 @@ public class ChatAppService {
                     null,
                     toolsForRequest);
             response = chatClient.complete(nextRequest);
+            timeline.add(TimelineEntry.now("llm_call", "模型调用 #" + (round + 1), TimelineEntry.MEMORY,
+                    "随响应返回前端 + 应用日志（不落库；最后一跳另存 trace_json）",
+                    toJsonSafe(response.trace())));
             log.info("[chat] 回填后第 {} 跳: finishReason={}, usage={}, 内容={}",
                     round + 1, response.finishReason(), response.usage(), response.message().content());
         }
@@ -334,7 +368,13 @@ public class ChatAppService {
                 null,
                 null,
                 null,
-                toolExecutions);
+                toolExecutions,
+                List.copyOf(timeline));
+    }
+
+    /** 时间线条目补详情（trace JSON 原文）；record 不可变，用重建追加。 */
+    private TimelineEntry withTraceDetail(TimelineEntry e, LlmCallTrace trace) {
+        return new TimelineEntry(e.at(), e.phase(), e.title(), e.storage(), e.storageNote(), toJsonSafe(trace));
     }
 
     /** 日志用：长文本截断，避免刷屏。 */
@@ -373,10 +413,15 @@ public class ChatAppService {
         return messages;
     }
 
-    /** AI 回复入库；失败只记日志，不影响返回。工具执行明细随 params_json 落库（刷新后气泡内折叠区仍可见）。 */
+    /** AI 回复入库；失败只记日志，不影响返回。params_json 对象化：{toolExecutions, timeline}（旧数据是纯数组，读侧兼容）。 */
     private void saveAssistantTurn(String sessionId, AskResult result) {
         try {
             ChatResponse.TokenUsage u = result.usage();
+            // 时间线补上“回复落库”这条（它在落库动作发生时才能记）
+            java.util.List<TimelineEntry> timeline = new ArrayList<>(result.timeline() == null ? List.of() : result.timeline());
+            timeline.add(TimelineEntry.now("assistant_saved", "AI 回复入库", TimelineEntry.DB,
+                    "chat_message 表（assistant 行：正文/用量 + params_json 存工具明细与时间线）",
+                    null));
             store.appendAssistantMessage(sessionId, new ChatSessionRepository.AssistantTurn(
                     result.reply(),
                     result.reasoningContent(),
@@ -389,7 +434,9 @@ public class ChatAppService {
                     result.finishReason(),
                     result.trace() == null ? null : (int) result.trace().elapsedMillis(),
                     toJsonSafe(result.trace()),
-                    toJsonSafe(result.toolExecutions())));
+                    toJsonSafe(java.util.Map.of("toolExecutions",
+                            result.toolExecutions() == null ? List.of() : result.toolExecutions(),
+                            "timeline", timeline))));
         } catch (Exception e) {
             log.error("[store] 保存 AI 回复失败 sessionId={}", sessionId, e);
         }
