@@ -381,3 +381,18 @@ body {
 .tl-chip.storage.log { background: #fff1c9; color: #9a6a00; }
 .tl-chip.storage.memory { background: #eaeef2; color: #6b7280; }
 .tl-entry summary { cursor: pointer; }
+
+/* ---- Lucide 图标系统（全站统一 SVG 细线条图标，替换 emoji） ---- */
+.luc-icon { display: inline-block; vertical-align: -0.17em; flex-shrink: 0; }
+.sb-link .ico .luc-icon, .model-pick .ico .luc-icon { vertical-align: -0.2em; }
+.es-logo .luc-icon { vertical-align: 0; }
+.sess-act .luc-icon { vertical-align: -0.15em; }
+.tool-ico .luc-icon { vertical-align: -0.15em; color: var(--pri); }
+.detail-link .luc-icon { vertical-align: -0.15em; }
+.role-badge.call .luc-icon { vertical-align: -0.15em; }
+
+/* 存储状态圆点（替代 🟢🟡⚪ emoji）：颜色由 .tl-chip.storage.{db,log,memory} 决定 */
+.st-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; margin-right: 5px; vertical-align: 0.5px;
+}

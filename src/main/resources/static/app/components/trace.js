@@ -13,10 +13,10 @@ import { state, normalizeCall, callSystem } from '../store.js';
 import { prettyJson, copyText } from '../utils.js';
 
 const PHASE_ICON = {
-  user_in: '👤',
-  llm_call: '🤖',
-  tool_exec: '🔧',
-  assistant_saved: '💾',
+  user_in: 'user',
+  llm_call: 'bot',
+  tool_exec: 'wrench',
+  assistant_saved: 'database',
 };
 
 export const TraceView = {
@@ -40,9 +40,9 @@ export const TraceView = {
             <template v-for="(e, ti) in beforeSaved(idx)" :key="idx + '-' + ti">
               <details class="trace-call tl-entry" :data-call-idx="idx" :open="isOpen(idx, ti)">
                 <summary>
-                  <span class="role-badge call">{{ PHASE_ICON[e.phase] || '•' }} {{ e.title }}</span>
+                  <span class="role-badge call"><luc-icon :name="PHASE_ICON[e.phase] || 'circle'" :size="13"/> {{ e.title }}</span>
                   <span class="tl-chip storage" :class="e.storage"
-                        :title="e.storageNote || ''">{{ storageLabel(e.storage) }}</span>
+                        :title="e.storageNote || ''"><span class="st-dot"></span>{{ storageLabel(e.storage) }}</span>
                   <span class="tl-chip sys" v-if="sysOfEntry(e)" :title="sysOfEntry(e)">system: {{ brief(sysOfEntry(e)) }}</span>
                   <span class="tl-chip" v-if="httpOfEntry(e)">HTTP {{ httpOfEntry(e) }}</span>
                   <span class="tl-chip" v-if="elapsedOfEntry(e) != null">上游 {{ (elapsedOfEntry(e)/1000).toFixed(2) }}s</span>
@@ -72,15 +72,15 @@ export const TraceView = {
             <div class="trace-line" :class="[m.role, { flash: focusIdx === idx }]">
               <span class="role-badge" :class="m.role">{{ m.role }}</span>
               <span class="content">{{ m.content }}</span>
-              <span class="tl-chip storage db" title="消息本体落库：chat_message 表">🟢 DB</span>
+              <span class="tl-chip storage db" title="消息本体落库：chat_message 表"><span class="st-dot"></span>已落库</span>
               <span class="tl-time">{{ m.createdAt || '' }}</span>
             </div>
 
             <!-- assistant 行之后：assistant_saved（回复落库动作） -->
             <details v-for="(e, ti) in savedOnly(idx)" :key="'s' + idx + '-' + ti" class="trace-call tl-entry">
               <summary>
-                <span class="role-badge call">💾 {{ e.title }}</span>
-                <span class="tl-chip storage db" :title="e.storageNote">{{ storageLabel(e.storage) }}</span>
+                <span class="role-badge call"><luc-icon name="database" :size="13"/> {{ e.title }}</span>
+                <span class="tl-chip storage db" :title="e.storageNote"><span class="st-dot"></span>{{ storageLabel(e.storage) }}</span>
                 <span class="tl-time">{{ shortTime(e.at) }}</span>
               </summary>
               <div class="call-body"><div class="raw-block">
@@ -140,7 +140,7 @@ export const TraceView = {
     },
     /** 首轮默认展开（第 0 条时间线），其余折叠。 */
     isOpen(idx, ti) { return state.focusIdx === idx || (idx === 0 && ti === 0); },
-    storageLabel(s) { return s === 'db' ? '🟢 已落库' : s === 'log' ? '🟡 仅日志' : '⚪ 仅内存'; },
+    storageLabel(s) { return s === 'db' ? '已落库' : s === 'log' ? '仅日志' : '仅内存'; },
     shortTime(at) { return at ? String(at).slice(11, 19) : '—'; },
     // llm_call 的 detail 是 LlmCallTrace JSON，顺带提取 system/http/耗时/tokens 展示在 summary
     traceOfEntry(e) {

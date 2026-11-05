@@ -45,20 +45,20 @@ export const Sidebar = {
                  @click="openSession(s.id)">
               <div class="sess-title">{{ s.title || '(无标题)' }}</div>
               <div class="sess-meta">{{ s.messageCount }} 条</div>
-              <button class="sess-act" title="归档" @click.stop="archiveSession(s.id)">📦</button>
+              <button class="sess-act" title="归档" @click.stop="archiveSession(s.id)"><luc-icon name="archive" :size="13"/></button>
             </div>
           </div>
         </template>
 
         <div v-if="state.archived.length" class="sb-group">
           <div class="sb-group-title arch-toggle" @click="archOpen = !archOpen">
-            📦 已归档 <span class="dim">({{ state.archived.length }})</span>
+            <luc-icon name="archive" :size="13"/> 已归档 <span class="dim">({{ state.archived.length }})</span>
           </div>
           <div v-if="archOpen">
             <div v-for="s in state.archived" :key="s.id" class="sess-item archived" @click="openSession(s.id)">
               <div class="sess-title">{{ s.title || '(无标题)' }}</div>
               <div class="sess-meta">{{ s.messageCount }} 条</div>
-              <button class="sess-act" title="恢复" @click.stop="restoreSession(s.id)">↩</button>
+              <button class="sess-act" title="恢复" @click.stop="restoreSession(s.id)"><luc-icon name="undo-2" :size="13"/></button>
             </div>
           </div>
         </div>
@@ -66,15 +66,15 @@ export const Sidebar = {
 
       <div class="sb-foot">
         <button class="sb-link" :class="{ active: state.view === 'agents' }" @click="state.view = 'agents'">
-          <span class="ico">🤖</span><span class="lbl">{{ agentLabel }}</span>
+          <span class="ico"><luc-icon name="bot" :size="15"/></span><span class="lbl">{{ agentLabel }}</span>
           <span class="chip">{{ state.agents.length }}</span>
         </button>
         <button class="sb-link" :class="{ active: state.view === 'tools' }" @click="state.view = 'tools'">
-          <span class="ico">🧰</span><span class="lbl">工具</span>
+          <span class="ico"><luc-icon name="wrench" :size="15"/></span><span class="lbl">工具</span>
           <span class="chip">{{ enabledToolCount }}</span>
         </button>
         <button class="sb-link" :class="{ active: state.view === 'settings' }" @click="state.view = 'settings'">
-          <span class="ico">⚙️</span><span class="lbl">模型与参数</span>
+          <span class="ico"><luc-icon name="settings" :size="15"/></span><span class="lbl">模型与参数</span>
           <span class="chip" v-if="activeParams.length">{{ activeParams.length }}</span>
         </button>
       </div>
@@ -108,13 +108,13 @@ export const Sidebar = {
 export const TopBar = {
   template: `
     <header class="topbar">
-      <button class="icon-btn" @click="toggleSidebar()" :title="state.sidebarOpen ? '收起侧栏' : '展开侧栏'">☰</button>
+      <button class="icon-btn" @click="toggleSidebar()" :title="state.sidebarOpen ? '收起侧栏' : '展开侧栏'"><luc-icon name="menu" :size="17"/></button>
       <div class="tb-title">{{ title }}</div>
       <div class="tb-right">
         <template v-if="isChatView">
           <span class="sid-chip" v-if="state.currentSessionId" title="点击复制会话 ID" @click="copyId">ID {{ state.currentSessionId.slice(0,8) }}…</span>
           <div class="model-pick">
-            <span class="ico">🧠</span>
+            <span class="ico"><luc-icon name="brain-circuit" :size="15"/></span>
             <n-select v-model:value="modelSel" :options="modelOptions" size="small" :consistent-menu-width="false" />
           </div>
         </template>
@@ -145,9 +145,9 @@ export const TopBar = {
     },
     title() {
       const view = this.state.view;
-      if (view === 'agents') return '🤖 Agent 管理';
-      if (view === 'tools') return '🧰 工具管理';
-      if (view === 'settings') return '⚙️ 模型与参数';
+      if (view === 'agents') return 'Agent 管理';
+      if (view === 'tools') return '工具管理';
+      if (view === 'settings') return '模型与参数';
       if (view === 'trace') return '调用链';
       if (!state.currentSessionId) return '新对话';
       const first = state.messages.find((m) => m.role === 'user');
@@ -172,9 +172,9 @@ export const MessageFlow = {
     <div class="flow">
       <div v-if="!state.messages.length" class="empty-state">
         <div class="es-intro">
-          <div class="es-logo">◆</div>
+          <div class="es-logo"><luc-icon name="sparkles" :size="26"/></div>
           <h2>开始一段新的对话</h2>
-          <p>我能算数、能查资料、能调用你自己的 HTTP 服务。<br>工具在「🧰 工具」里注册，人设在「🤖 Agent」里定义。</p>
+          <p>我能算数、能查资料、能调用你自己的 HTTP 服务。<br>工具在「工具」页注册，人设在「Agent」页定义。</p>
           <div class="es-chips">
             <n-button v-for="s in samples" :key="s" size="small" quaternary @click="ask(s)">{{ s }}</n-button>
           </div>
@@ -206,7 +206,7 @@ export const MessageFlow = {
             </summary>
             <div class="toolset-body">
               <div v-for="(t, ti) in m.toolExecutions" :key="ti" class="tool-item">
-                <div class="tool-head"><span class="tool-ico">🔧</span><span class="tool-name">{{ t.toolName }}</span></div>
+                <div class="tool-head"><span class="tool-ico"><luc-icon name="wrench" :size="13"/></span><span class="tool-name">{{ t.toolName }}</span></div>
                 <div class="tool-label">入参（模型点单原文）</div>
                 <pre class="tool-args">{{ pretty(t.argumentsJson) }}</pre>
                 <div class="tool-label">执行结果（回填给模型）</div>
@@ -222,7 +222,7 @@ export const MessageFlow = {
             <span v-for="s in statsOf(m)" :key="s.label" class="stat" :class="{ warn: s.warn }" :title="s.title">
               {{ s.label }} <b>{{ s.value }}</b>
             </span>
-            <a v-if="m.trace" class="detail-link" @click="goTrace(i)">🔍 调用链</a>
+            <a v-if="m.trace" class="detail-link" @click="goTrace(i)"><luc-icon name="search" :size="12"/> 调用链</a>
           </div>
           <div v-if="m.error" class="msg-time">{{ m.createdAt }}</div>
         </div>
@@ -270,7 +270,7 @@ export const Composer = {
                   :disabled="!text.trim() || state.sending" @click="submit">
           <template #icon>
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>
+              <path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path>
             </svg>
           </template>
         </n-button>
@@ -278,12 +278,12 @@ export const Composer = {
       <div class="composer-foot">
         <div class="cf-left">
           <div class="agent-pick" v-if="state.agents.length">
-            <span class="ico">🤖</span>
+            <span class="ico"><luc-icon name="bot" :size="15"/></span>
             <n-select :value="agentSel" :options="agentOptions" size="small" :consistent-menu-width="false"
                       @update:value="onAgent" />
           </div>
-          <span class="cf-chip" v-if="enabledToolCount">🧰 {{ enabledToolCount }} 个工具已启用</span>
-          <span class="cf-chip" v-if="activeParams.length">⚙️ {{ activeParams.length }} 项参数已覆盖</span>
+          <span class="cf-chip" v-if="enabledToolCount"><luc-icon name="wrench" :size="12"/> {{ enabledToolCount }} 个工具已启用</span>
+          <span class="cf-chip" v-if="activeParams.length"><luc-icon name="settings" :size="12"/> {{ activeParams.length }} 项参数已覆盖</span>
         </div>
         <div class="cf-right dim">{{ state.currentSessionId ? '会话 ' + state.currentSessionId.slice(0,8) : '新会话将自动创建' }}</div>
       </div>

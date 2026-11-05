@@ -5,5 +5,5 @@
  * 直接 `import { reactive } from '.../vue.global.prod.js'` 会失败。
  * 这里从 window.Vue 取出 API 再导出，浏览器原生 ES Module 直接可用（无需打包构建）。
  */
-const { createApp, reactive, ref, computed, watch, onMounted, nextTick, defineComponent } = window.Vue;
-export { createApp, reactive, ref, computed, watch, onMounted, nextTick, defineComponent };
+const { createApp, reactive, ref, computed, watch, onMounted, nextTick, defineComponent, h } = window.Vue;
+export { createApp, reactive, ref, computed, watch, onMounted, nextTick, defineComponent, h };

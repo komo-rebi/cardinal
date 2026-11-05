@@ -10,6 +10,7 @@
  *   app/components/ 视图组件
  */
 import { createApp } from './vue.js';
+import { LucIcon } from './icons.js';
 import { state, loadConfig, loadUi, loadSessions, loadAgents, loadTools, notify, toggleSidebar } from './store.js';
 import { initMarkdown, paintMarkdown } from './utils.js';
 import { Sidebar, TopBar, MessageFlow, Composer } from './components/shell.js';
@@ -61,6 +62,9 @@ const App = {
 };
 
 const app = createApp(App);
+
+// 图标系统：Lucide 细线条 SVG（stroke=currentColor 跟随文字色），全站统一替换 emoji
+app.component('luc-icon', LucIcon);
 
 // 通用控件走 naive-ui（组件库）；骨架（布局/消息流/工具卡片）保持手写——组件库给不了 agent 界面的形态
 app.component('NAlert', NAlert);
