@@ -5,6 +5,8 @@ import com.study.agent.chat.domain.port.Tool;
 import com.study.agent.chat.domain.model.LlmEndpoint;
 import com.study.agent.chat.adapter.llm.OpenAiCompatChatClient;
 import com.study.agent.chat.adapter.tool.CalculatorTool;
+import com.study.agent.chat.adapter.tool.GeocodeTool;
+import com.study.agent.chat.adapter.tool.WeatherForecastTool;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -30,5 +32,17 @@ public class AppConfig {
     @Bean
     public Tool calculatorTool() {
         return new CalculatorTool();
+    }
+
+    /** 天气工具族（3-2 串联工具之一）：城市名 → 坐标。Open-Meteo 免费 API，无 key。 */
+    @Bean
+    public Tool geocodeTool() {
+        return new GeocodeTool();
+    }
+
+    /** 天气工具族（3-2 串联工具之二）：坐标 → 天气预报。入参依赖 geocode 的产出，模型必须两跳串联。 */
+    @Bean
+    public Tool weatherForecastTool() {
+        return new WeatherForecastTool();
     }
 }

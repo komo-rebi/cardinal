@@ -261,15 +261,27 @@ public class ChatAppService {
         log.info("[chat] 回复: finishReason={}, usage={}, 内容={}",
                 response.finishReason(), response.usage(), response.message().content());
 
-        // ---- 工具轮（学习计划 3-1，单回合）----
+        // ---- 工具轮（学习计划 3-2：多轮点单循环）----
         // 核心认知：模型不执行代码，只是"点单"（finish_reason=tool_calls + 结构化参数）；
         // 执行权在我们：执行 → role=tool 回填 → 再调一次让模型把结果说成人话。
-        List<ToolExecution> toolExecutions = List.of();
-        if (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
-            // 回填序列 = 原 messages + assistant(tool_calls 原样回传，模型要看到自己点过单) + tool 结果
-            List<ChatMessage> followUp = new ArrayList<>(messages);
-            followUp.add(ChatMessage.assistantToolCalls(response.message().toolCalls()));
-            List<ToolExecution> execs = new ArrayList<>();
+        // 3-2 升级：3-1 只跑一拍，串联任务（如 geocode→weather_forecast）会在第二跳被拦截；
+        // 现在 while 包住四拍，模型连点几张、连轮点单都执行，直到不再点单或达到轮次上限。
+        List<ToolExecution> toolExecutions = new ArrayList<>();
+        // 工作序列：随回填逐步累积（第 N 轮请求自动带上前 N-1 轮的点单存根与结果）
+        List<ChatMessage> conversation = new ArrayList<>(messages);
+        int round = 0;
+        final int maxRounds = 5; // 预算兑底：防模型无限点单（4-1 的循环预算，先内联最小版）
+        while (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
+            if (++round > maxRounds) {
+                log.warn("[chat] 工具轮次已达上限 {}，剩余点单不再执行: {}",
+                        maxRounds,
+                        response.message().toolCalls().stream().map(ToolCall::name).toList());
+                break;
+            }
+            log.info("[chat] 工具轮 round={}: 模型点单 {}", round,
+                    response.message().toolCalls().stream().map(ToolCall::name).toList());
+            // 点单存根原样回传（协议要求：tool 结果靠 tool_call_id 挂在它下面）
+            conversation.add(ChatMessage.assistantToolCalls(response.message().toolCalls()));
             for (ToolCall call : response.message().toolCalls()) {
                 Tool tool = enabledTools.stream()
                         .filter(t -> t.definition().name().equals(call.name()))
@@ -286,15 +298,14 @@ public class ChatAppService {
                         result = "工具执行失败: " + e.getMessage(); // 失败也回填（不中断），模型可见原因
                     }
                 }
-                followUp.add(ChatMessage.toolResult(call.id(), result));
-                execs.add(new ToolExecution(call.name(), call.argumentsJson(), result));
+                conversation.add(ChatMessage.toolResult(call.id(), result));
+                toolExecutions.add(new ToolExecution(call.name(), call.argumentsJson(), result));
                 log.info("[chat] 工具回填: {}({}) -> {}", call.name(), call.id(), abbreviate(result, 200));
             }
-            toolExecutions = List.copyOf(execs);
 
-            ChatRequest secondRequest = new ChatRequest(
+            ChatRequest nextRequest = new ChatRequest(
                     model,
-                    followUp,
+                    conversation,
                     options.temperature(),
                     options.maxTokens(),
                     options.topP(),
@@ -305,14 +316,9 @@ public class ChatAppService {
                     options.seed(),
                     null,
                     toolsForRequest);
-            response = chatClient.complete(secondRequest);
-            log.info("[chat] 回填后二跳: finishReason={}, usage={}, 内容={}",
-                    response.finishReason(), response.usage(), response.message().content());
-            // 3-1 单回合限制：模型回填后再次点单则不再执行——循环是 4-1 的活；原样返回让观察者看到现象
-            if (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
-                log.warn("[chat] 3-1 单回合限制：回填后模型再次请求工具 {}，不再执行（agent loop 是 4-1）",
-                        response.message().toolCalls().stream().map(ToolCall::name).toList());
-            }
+            response = chatClient.complete(nextRequest);
+            log.info("[chat] 回填后第 {} 跳: finishReason={}, usage={}, 内容={}",
+                    round + 1, response.finishReason(), response.usage(), response.message().content());
         }
 
         return new AskResult(
