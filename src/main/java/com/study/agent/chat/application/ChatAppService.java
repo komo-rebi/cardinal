@@ -5,6 +5,7 @@ import com.study.agent.chat.domain.port.AgentRepository;
 import com.study.agent.chat.domain.port.ChatClient;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.model.ChatMessage;
+import com.study.agent.chat.domain.model.Turn;
 import com.study.agent.chat.domain.model.ChatRequest;
 import com.study.agent.chat.domain.model.ChatResponse;
 import com.study.agent.chat.domain.model.LlmCallTrace;
@@ -234,12 +235,9 @@ public class ChatAppService {
                 userInput, model, options.temperature(), options.topP(), options.maxTokens(), options.n(),
                 options.stop(), options.seed());
 
-        // 多轮上下文组装（messages 累积机制的全部秘密）：system(人设) + 历史(之前轮次) + user(本轮提问)
-        // system 不入库、每轮现拼 → 中途换人设，下一轮立即生效（历史里永远没有 system）
-        List<ChatMessage> messages = new ArrayList<>();
-        messages.add(ChatMessage.system(systemPrompt));
-        messages.addAll(history);
-        messages.add(ChatMessage.user(userInput));
+        // 多轮上下文组装（Turn 接管，4-1 前置结构重构）：system(每轮现拼) + 历史 + 本轮 user
+        // 状态在 Turn 里 append-only 累积；system 不入库 → 中途换人设，下一轮立即生效
+        Turn turn = Turn.begin(systemPrompt, history, userInput);
 
         // tools：功能说明书随请求发给模型；没有启用工具时不带该字段（模型自然不会点单）。
         // 每请求向注册表要（工具管理可随时启停/增删，下一次请求立即生效）
@@ -249,7 +247,7 @@ public class ChatAppService {
 
         ChatRequest request = new ChatRequest(
                 model,
-                messages,
+                turn.snapshot(),
                 options.temperature(),
                 options.maxTokens(),
                 options.topP(),
@@ -268,6 +266,7 @@ public class ChatAppService {
                 "chat_message 表（user 行，提问原文 + 参数快照 params_json）",
                 null));
 
+        turn.markCalling();
         ChatResponse response = chatClient.complete(request);
         timeline.add(TimelineEntry.now("llm_call", "模型调用 #1", TimelineEntry.MEMORY,
                 "随响应返回前端 + 应用日志（不落库；最后一跳另存 trace_json）",
@@ -282,8 +281,7 @@ public class ChatAppService {
         // 3-2 升级：3-1 只跑一拍，串联任务（如 geocode→weather_forecast）会在第二跳被拦截；
         // 现在 while 包住四拍，模型连点几张、连轮点单都执行，直到不再点单或达到轮次上限。
         List<ToolExecution> toolExecutions = new ArrayList<>();
-        // 工作序列：随回填逐步累积（第 N 轮请求自动带上前 N-1 轮的点单存根与结果）
-        List<ChatMessage> conversation = new ArrayList<>(messages);
+        // Turn 状态机：RECEIVED → CALLING ↔ TOOL_EXECUTING → ANSWERED；跳与跳之间靠 snapshot 整体重发
         int round = 0;
         final int maxRounds = 5; // 预算兑底：防模型无限点单（4-1 的循环预算，先内联最小版）
         while (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
@@ -295,8 +293,9 @@ public class ChatAppService {
             }
             log.info("[chat] 工具轮 round={}: 模型点单 {}", round,
                     response.message().toolCalls().stream().map(ToolCall::name).toList());
+            turn.markToolExecuting();
             // 点单存根原样回传（协议要求：tool 结果靠 tool_call_id 挂在它下面）
-            conversation.add(ChatMessage.assistantToolCalls(response.message().toolCalls()));
+            turn.appendStub(response.message().toolCalls());
             for (ToolCall call : response.message().toolCalls()) {
                 Tool tool = enabledTools.stream()
                         .filter(t -> t.definition().name().equals(call.name()))
@@ -313,7 +312,7 @@ public class ChatAppService {
                         result = "工具执行失败: " + e.getMessage(); // 失败也回填（不中断），模型可见原因
                     }
                 }
-                conversation.add(ChatMessage.toolResult(call.id(), result));
+                turn.appendResult(call.id(), result);
                 toolExecutions.add(new ToolExecution(call.name(), call.argumentsJson(), result));
                 log.info("[chat] 工具回填: {}({}) -> {}", call.name(), call.id(), abbreviate(result, 200));
             }
@@ -334,9 +333,10 @@ public class ChatAppService {
                     "chat_message 表（assistant 行 params_json 列，随回复落库）",
                     execDetail));
 
+            turn.markCalling();
             ChatRequest nextRequest = new ChatRequest(
                     model,
-                    conversation,
+                    turn.snapshot(),
                     options.temperature(),
                     options.maxTokens(),
                     options.topP(),
@@ -354,6 +354,10 @@ public class ChatAppService {
             log.info("[chat] 回填后第 {} 跳: finishReason={}, usage={}, 内容={}",
                     round + 1, response.finishReason(), response.usage(), response.message().content());
         }
+
+        // 循环退出（无点单或达到轮次上限）：本轮工作结束
+        turn.markAnswered();
+        log.info("[chat] Turn 结束: status={}, log 长度={}", turn.status(), turn.size());
 
         return new AskResult(
                 null,
