@@ -19,13 +19,17 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(LlmProperties.class)
 public class AppConfig {
 
-    /** ChatClient Port 的第一实现：OpenAI 兼容端点（DeepSeek 等）。 */
+    /** ChatClient Port 实现：按 llm.protocol 装配（openai=DeepSeek/GLM 兼容端点；anthropic=Claude Messages API）。
+     *  换协议 = 改一个配置项，业务代码零改动——Port/Adapter 的直接收益。 */
     @Bean
     public ChatClient chatClient(LlmProperties properties) {
         // LlmEndpoint 构造器会校验必填项，缺 apiKey 直接启动失败（fail fast）
         LlmEndpoint endpoint = new LlmEndpoint(
                 properties.baseUrl(), properties.apiKey(), properties.timeoutSeconds());
-        return new OpenAiCompatChatClient(endpoint);
+        return switch (properties.protocolOrDefault()) {
+            case "anthropic" -> new com.study.agent.chat.adapter.llm.AnthropicChatClient(endpoint);
+            default -> new OpenAiCompatChatClient(endpoint);
+        };
     }
 
     /** Tool Port 的第一实现：计算器（学习计划 3-1 验证工具）。新增工具 = 加 bean，ChatAppService 自动收集。 */

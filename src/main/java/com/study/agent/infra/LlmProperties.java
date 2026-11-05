@@ -18,8 +18,19 @@ public record LlmProperties(
         String model,
         String apiKey,
         int timeoutSeconds,
-        String models
+        String models,
+        /** 通道协议：openai（默认，兼容 DeepSeek/GLM 等）| anthropic（Claude 及各家 anthropic 兼容端点）。 */
+        String protocol
 ) {
+
+    /** 协议归一：未配置时默认 openai（向后兼容：老配置零改动继续用）。 */
+    public String protocolOrDefault() {
+        String p = protocol == null || protocol.isBlank() ? "openai" : protocol.strip().toLowerCase();
+        if (!"openai".equals(p) && !"anthropic".equals(p)) {
+            throw new IllegalArgumentException("未知 llm.protocol: " + protocol + "（支持 openai / anthropic）");
+        }
+        return p;
+    }
 
     /** 候选模型清单（去空白、去空项、去重）。 */
     public java.util.List<String> modelCandidates() {
@@ -33,8 +44,9 @@ public record LlmProperties(
                 .toList();
     }
 
-    /** 当前部署的 LLM 通道（LlmChannel 聚合）：endpoint + 模型清单一体化，供领域层校验"模型属于通道"不变量。 */
+    /** 当前部署的 LLM 通道（LlmChannel 聚合）：协议+endpoint+模型清单一体化，供领域层校验"模型属于通道"不变量。 */
     public com.study.agent.chat.domain.model.LlmChannel channel() {
-        return new com.study.agent.chat.domain.model.LlmChannel(baseUrl, baseUrl, modelCandidates());
+        return new com.study.agent.chat.domain.model.LlmChannel(
+                protocolOrDefault() + ":" + baseUrl, baseUrl, modelCandidates());
     }
 }

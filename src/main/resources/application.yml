@@ -25,9 +25,12 @@ app:
     enabled: true   # 启动时自动 taskkill 占用 server.port 的残留进程（Windows，见 PortCleaner）
 
 llm:
+  # 通道协议：openai（默认，DeepSeek/GLM 等 OpenAI 兼容端点）| anthropic（Claude / vLLM --anthropic 等兼容端点）
+  # 换协议只改这一项：AnthropicChatClient / OpenAiCompatChatClient 两个 adapter 由装配根按它选择，业务代码零改动
+  protocol: ${LLM_PROTOCOL:openai}
   base-url: ${LLM_BASE_URL:https://api.deepseek.com}
   model: ${LLM_MODEL:deepseek-chat}
-  api-key: ${LLM_API_KEY:}        # 必填：填在 .env 或系统环境变量
+  api-key: ${LLM_API_KEY:}        # 必填：填在 .env 或系统环境变量（anthropic 协议下发 x-api-key 头）
   timeout-seconds: ${LLM_TIMEOUT_SECONDS:60}
   # 可切换的模型清单（逗号分隔）：只给前端下拉用；模型 id 必须与 base-url 对应的通道匹配
   # （智谱 coding 通道 = glm-5.3-flash 带点；火山 ark = glm-5-3-flash-260828 带横杠）
