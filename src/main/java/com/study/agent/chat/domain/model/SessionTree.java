@@ -121,25 +121,40 @@ public final class SessionTree {
      *    向前回退到最近的 USER 行——工具调用配对永不被截散。
      */
     public List<ChatMessage> projectToMessages(TurnPolicy policy) {
+        return projectWithIds(policy).stream().map(ProjectedMessage::message).toList();
+    }
+
+    /** 投影结果（带树坐标）：一条要发给模型的消息 + 它来自树上哪个条目（前端高亮"模型看到了什么"用）。 */
+    public record ProjectedMessage(String entryId, ChatMessage message) {
+    }
+
+    /**
+     * 投影（带 entryId）：{@link #projectToMessages} 的树坐标版。映射/跳过/截断规则与后者
+     * 完全同源——本方法是唯一实现，projectToMessages 委托它，保证"消息序列"与
+     * "entryId 序列"永不脱节。消费方：ChatAppService.projectionOf → 前端时间线高亮 leaf 回溯链。
+     */
+    public List<ProjectedMessage> projectWithIds(TurnPolicy policy) {
         List<SessionEntry> path = pathFromLeaf();
         Collections.reverse(path); // leaf→根 → 根→leaf（时间正序）
-        List<ChatMessage> messages = new ArrayList<>();
+        List<ProjectedMessage> messages = new ArrayList<>();
         for (SessionEntry entry : path) {
             switch (entry.entryType()) {
-                case USER -> messages.add(ChatMessage.user(entry.content()));
-                case ASSISTANT -> messages.add(ChatMessage.assistant(entry.content()));
+                case USER -> messages.add(new ProjectedMessage(entry.entryId(), ChatMessage.user(entry.content())));
+                case ASSISTANT -> messages.add(new ProjectedMessage(entry.entryId(), ChatMessage.assistant(entry.content())));
                 case TOOL_CALL -> {
                     if (entry.payload() != null && entry.payload().hasToolCalls()) {
-                        messages.add(ChatMessage.assistantToolCalls(entry.payload().toolCalls()));
+                        messages.add(new ProjectedMessage(entry.entryId(),
+                                ChatMessage.assistantToolCalls(entry.payload().toolCalls())));
                     } else {
                         // 脏数据（载荷缺失）：退化为普通 assistant 消息，比整轮丢失温和
-                        messages.add(ChatMessage.assistant(entry.content()));
+                        messages.add(new ProjectedMessage(entry.entryId(), ChatMessage.assistant(entry.content())));
                     }
                 }
                 case TOOL_RESULT -> {
                     if (entry.payload() != null && entry.payload().toolCallId() != null
                             && !entry.payload().toolCallId().isEmpty()) {
-                        messages.add(ChatMessage.toolResult(entry.payload().toolCallId(), entry.content()));
+                        messages.add(new ProjectedMessage(entry.entryId(),
+                                ChatMessage.toolResult(entry.payload().toolCallId(), entry.content())));
                     }
                     // 脏数据（缺 toolCallId）：跳过——没有挂接点的结果发出去协议必报错
                 }
@@ -151,7 +166,7 @@ public final class SessionTree {
         int maxMessages = policy.maxMessages();
         if (messages.size() > maxMessages) {
             int start = messages.size() - maxMessages;
-            while (start > 0 && messages.get(start).role() != ChatMessage.Role.USER) {
+            while (start > 0 && messages.get(start).message().role() != ChatMessage.Role.USER) {
                 start--;
             }
             messages = new ArrayList<>(messages.subList(start, messages.size()));

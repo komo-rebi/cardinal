@@ -28,6 +28,8 @@ export const state = reactive({
   currentAgentId: null,
   messages: [],
   sending: false,
+  // 上下文投影（L3：模型实际看到的上下文路径）：{leafEntryId, entryIds}；旧数据/读取失败为 null → 前端不展示
+  projection: null,
 
   // 视图（整页切换，参考 deepseek harness：侧栏保留，主区域整页换）
   // chat=对话 · trace=调用链 · agents/tools/settings=管理页
@@ -159,6 +161,8 @@ export async function openSession(id) {
     state.currentSessionId = data.sessionId;
     state.currentAgentId = data.agentId || 'default';
     state.view = 'chat'; // 打开会话即回到对话页
+    // 投影出口（GET /api/sessions/{id} 带回；无此 key = 旧数据/无投影 → 高亮整体不展示，不报错）
+    state.projection = data.projection || null;
     state.messages = (data.messages || []).map((m) => ({
       role: m.role,
       content: m.content,
@@ -195,6 +199,7 @@ export function newSession() {
   state.messages = [];
   state.view = 'chat';
   state.focusIdx = null;
+  state.projection = null;
 }
 
 export async function archiveSession(id) {

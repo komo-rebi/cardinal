@@ -127,8 +127,9 @@ public class ChatController {
     public record ToolExecView(String toolName, String argumentsJson, String result) {
     }
 
-    /** 执行时间线视图：一条发生过的动作 + 它存在哪里（db/log/memory）。 */
+    /** 执行时间线视图：一条发生过的动作 + 它存在哪里（db/log/memory）。id/parentId 为单轮内因果树坐标（旧数据 null → 前端平铺），漏传会让前端树缩进静默失效（上一单踩过：Exit 点不带字段，前端永远拿不到）。 */
     public record TimelineView(
+            String id, String parentId,
             String at, String phase, String title, String storage, String storageNote, String detail) {
     }
 
@@ -205,7 +206,7 @@ public class ChatController {
                         .map(e -> new ToolExecView(e.toolName(), e.argumentsJson(), e.result()))
                         .toList(),
                 result.timeline() == null ? null : result.timeline().stream()
-                        .map(t -> new TimelineView(t.at(), t.phase(), t.title(), t.storage(), t.storageNote(), t.detail()))
+                        .map(t -> new TimelineView(t.id(), t.parentId(), t.at(), t.phase(), t.title(), t.storage(), t.storageNote(), t.detail()))
                         .toList());
     }
 
@@ -263,14 +264,17 @@ public class ChatController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
         }
         List<MessageView> messages = detail.messages().stream().map(this::toMessageView).toList();
-        return ResponseEntity.ok(Map.of(
-                "sessionId", detail.session().id(),
-                "title", detail.session().title(),
-                "createdAt", detail.session().updatedAt().format(FORMATTER),
-                "systemPrompt", detail.systemPrompt() == null ? "" : detail.systemPrompt(),
-                "agentId", detail.session().agentId() == null ? "" : detail.session().agentId(),
-                "agentName", detail.session().agentName() == null ? "" : detail.session().agentName(),
-                "messages", messages));
+        // Map.of 不允许 null 值，projection 为 null（旧数据/读取失败）时直接不放这个 key → 前端不展示高亮
+        Map<String, Object> body = new java.util.HashMap<>();
+        body.put("sessionId", detail.session().id());
+        body.put("title", detail.session().title());
+        body.put("createdAt", detail.session().updatedAt().format(FORMATTER));
+        body.put("systemPrompt", detail.systemPrompt() == null ? "" : detail.systemPrompt());
+        body.put("agentId", detail.session().agentId() == null ? "" : detail.session().agentId());
+        body.put("agentName", detail.session().agentName() == null ? "" : detail.session().agentName());
+        body.put("messages", messages);
+        body.put("projection", chatService.projectionOf(id, userId));
+        return ResponseEntity.ok(body);
     }
 
     /** 会话用量汇总（token 账本读模型，仅归属者可见）。 */

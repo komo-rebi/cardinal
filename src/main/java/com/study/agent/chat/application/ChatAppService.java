@@ -306,6 +306,31 @@ public class ChatAppService {
         return store.getSession(sessionId);
     }
 
+    /**
+     * 上下文投影出口（前端高亮"这一轮模型实际看到的上下文路径"用）：
+     * 当前 leaf 回溯链经过 projectWithIds（跳过 EVENT/脏数据、滑窗截断）后真正进入模型上下文的 entryId 列表。
+     * 只读不写、复用 loadTree 的退化策略；失败返回 null（前端拿不到投影就不显示高亮，不报错）。
+     */
+    public ContextProjection projectionOf(String sessionId, String userId) {
+        String uid = normalizeUser(userId);
+        String owner = store.findOwner(sessionId);
+        if (owner == null || !owner.equals(uid)) {
+            return null;
+        }
+        try {
+            SessionTree tree = loadTree(sessionId);
+            return new ContextProjection(tree.leaf(), tree.projectWithIds(DEFAULT_POLICY).stream()
+                    .map(SessionTree.ProjectedMessage::entryId).toList());
+        } catch (Exception e) {
+            log.error("[chat] 读取会话投影失败 sessionId={}", sessionId, e);
+            return null;
+        }
+    }
+
+    /** 投影读模型：leafEntryId = 当前位置指针；entryIds = 实际发给模型的条目（时间正序，与 projectToMessages 同源）。 */
+    public record ContextProjection(String leafEntryId, List<String> entryIds) {
+    }
+
     /** 会话用量汇总（仅归属者可见）：单跳 TokenUsage 值对象累计成的账本读模型。会话不存在返回 null。 */
     public SessionUsage sessionUsage(String sessionId, String userId) {
         String uid = normalizeUser(userId);

@@ -141,6 +141,59 @@ class SessionTreeTest {
         assertThat(messages.get(1)).isEqualTo(ChatMessage.assistant("模型点单"));
     }
 
+    // ---- projectWithIds：投影与树坐标同源（前端"模型看到了什么"高亮的真源）----
+
+    @Test
+    @DisplayName("projectWithIds 与 projectToMessages 同源：消息序列与 entryId 序列一一对应（EVENT 不占位，脏数据跳过同步）")
+    void projectWithIds_staysAlignedWithProjectToMessages() {
+        SessionTree tree = treeOf(
+                e("u1", null, Type.USER, "天气如何", Payload.absent()),
+                e("a1", "u1", Type.ASSISTANT, "需要查一下", Payload.absent()),
+                e("ev1", "a1", Type.EVENT, "切换 Agent", Payload.absent()), // 留痕：两边都不进
+                e("tc1", "ev1", Type.TOOL_CALL, "模型点单", Payload.absent()), // 脏存根：退化但保留坐标
+                e("tr1", "tc1", Type.TOOL_RESULT, "结果", Payload.absent()), // 脏结果：两边都跳过
+                e("a2", "tr1", Type.ASSISTANT, "答", Payload.absent()));
+
+        List<ChatMessage> plain = tree.projectToMessages(TurnPolicy.defaults());
+        List<SessionTree.ProjectedMessage> withIds = tree.projectWithIds(TurnPolicy.defaults());
+
+        assertThat(withIds).extracting(SessionTree.ProjectedMessage::message)
+                .containsExactlyElementsOf(plain); // 两个出口永不脱节
+        assertThat(withIds).extracting(SessionTree.ProjectedMessage::entryId)
+                .containsExactly("u1", "a1", "tc1", "a2"); // ev1/tr1 被同步排除；tc1 退化但坐标保留
+    }
+
+    @Test
+    @DisplayName("projectWithIds 滑窗截断与消息同步：窗口回退到轮首 USER，entryIds 只含留下的条目")
+    void projectWithIds_windowTruncatesInSync() {
+        // 复用完整轮截断场景：24 条超 20 → 回退到 u2，留 22 条
+        java.util.List<SessionEntry> rows = new java.util.ArrayList<>();
+        rows.add(e("u1", null, Type.USER, "q1", Payload.absent()));
+        rows.add(e("a1", "u1", Type.ASSISTANT, "ans1", Payload.absent()));
+        String parent = "a1";
+        rows.add(e("u2", parent, Type.USER, "q2", Payload.absent()));
+        rows.add(e("tc2", "u2", Type.TOOL_CALL, "", Payload.ofToolCalls(
+                List.of(new ToolCall("call_2", "calc", "{}")))));
+        rows.add(e("tr2", "tc2", Type.TOOL_RESULT, "r2", Payload.ofToolCallId("call_2")));
+        rows.add(e("a2", "tr2", Type.ASSISTANT, "ans2", Payload.absent()));
+        parent = "a2";
+        for (int i = 3; i <= 11; i++) {
+            rows.add(e("u" + i, parent, Type.USER, "q" + i, Payload.absent()));
+            parent = "u" + i;
+            rows.add(e("a" + i, parent, Type.ASSISTANT, "ans" + i, Payload.absent()));
+            parent = "a" + i;
+        }
+        SessionTree tree = SessionTree.of(SID, rows, "a11");
+
+        List<SessionTree.ProjectedMessage> withIds = tree.projectWithIds(new TurnPolicy(5, 20));
+        List<String> ids = withIds.stream().map(SessionTree.ProjectedMessage::entryId).toList();
+
+        assertThat(ids).hasSize(22);
+        assertThat(ids.get(0)).isEqualTo("u2"); // 被截掉的 u1/a1 不在投影坐标里
+        assertThat(ids).containsSubsequence("u2", "tc2", "tr2", "a2"); // 工具轮坐标完整
+        assertThat(ids).doesNotContain("u1", "a1");
+    }
+
     // ---- projectToMessages：滑动窗口按完整轮截断（配对不截散）----
 
     @Test

@@ -396,3 +396,53 @@ body {
   display: inline-block; width: 7px; height: 7px; border-radius: 50%;
   background: currentColor; margin-right: 5px; vertical-align: 0.5px;
 }
+
+/* ================= 调用链三层增强（L1 树形 / L2 时序 / L3 投影高亮） ================= */
+
+/* ---- L1：树形连接线 + 节点标记 ---- */
+/* 子节点左侧 L 形连接枝：竖线（从节点上沿延伸到下沿中线）+ summary 内水平短线（::after） */
+.tl-entry { position: relative; }
+.tl-entry.tl-child::before {
+  content: ""; position: absolute; left: -10px; top: -3px; bottom: calc(100% - 14px);
+  width: 2px; border-left: 2px solid var(--bd); border-bottom: 2px solid var(--bd);
+  border-bottom-left-radius: 6px;
+}
+.tl-entry.tl-child > summary::after {
+  content: ""; display: inline-block; width: 8px; height: 2px; background: var(--bd);
+  margin-right: 4px; vertical-align: 0.15em;
+}
+/* 节点圆点：按 phase 着色（user=蓝 / llm=紫 / tool=橙 / saved=绿） */
+.tl-node {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
+  color: #fff; margin-right: 6px;
+}
+.tl-node .luc-icon { stroke: currentColor; }
+.ph-user_in .tl-node { background: #2f6feb; }
+.ph-llm_call .tl-node { background: #7c5cff; }
+.ph-tool_exec .tl-node { background: #d97a06; }
+.ph-assistant_saved .tl-node { background: #1a7f37; }
+
+/* ---- L2：耗时 + 状态 ---- */
+.tl-chip.delta { background: #f0f4ff; border-color: #dbe4ff; color: #3b5bdb; font-family: ui-monospace, Consolas, monospace; }
+.tl-chip.status.ok { background: #dafbe1; border-color: #b3ecbe; color: #1a7f37; }
+.tl-chip.status.fail { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.result-ok > .raw-head { color: #1a7f37; }
+.result-fail > .raw-head { color: #b91c1c; }
+.result-fail > pre { border-left: 3px solid #f1a3a3; }
+.tool-pair { display: flex; flex-direction: column; gap: 8px; }
+.tl-toggle-btn {
+  font-size: 11px; color: #52525b; background: var(--bg-alt); border: 1px solid var(--bd);
+  border-radius: 6px; padding: 1px 9px; cursor: pointer; margin-left: auto;
+}
+.tl-toggle-btn:hover { color: var(--pri); border-color: var(--pri); }
+
+/* ---- L3：投影高亮（"模型看到了什么"） ---- */
+.tl-chip.proj-stat { background: var(--pri-soft); border-color: #c7d2fe; color: var(--pri); font-weight: 600; }
+.tl-chip.proj.in { background: var(--pri-soft); border-color: #c7d2fe; color: var(--pri); font-weight: 600; }
+.tl-chip.proj.out { background: transparent; border-color: var(--bd); color: var(--dim); }
+.trace-line.proj-hit {
+  border-left: 3px solid var(--pri);
+  background: linear-gradient(90deg, var(--pri-soft), transparent 70%);
+  padding-left: 8px; border-radius: 0 8px 8px 0;
+}
