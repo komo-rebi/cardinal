@@ -162,6 +162,9 @@ export async function openSession(id) {
     state.messages = (data.messages || []).map((m) => ({
       role: m.role,
       content: m.content,
+      // 树坐标（会话树改造后新数据带；旧数据 null → 平铺兼容）
+      entryId: m.entryId,
+      parentId: m.parentId,
       createdAt: m.createdAt,
       reasoningContent: m.reasoningContent,
       requestedModel: m.requestedModel,
@@ -173,7 +176,14 @@ export async function openSession(id) {
       // user 行 params 是对象（参数快照），用 Array.isArray 防串
       toolExecutions: Array.isArray(m.params) ? m.params : (m.params && m.params.toolExecutions) || undefined,
       timeline: Array.isArray(m.params) ? undefined : (m.params && m.params.timeline) || undefined,
-    }));
+    })).map((m) => {
+      // 工具轮中间态入库后，会话里会出现“存根行”（assistant 空 content + params.toolCalls）：
+      // 展示层合成一行紧凑文案，避免空气泡（原始 toolCalls 数据保留在 params 里不动）
+      if (m.role === 'assistant' && !m.content && m.params && m.params.toolCalls) {
+        return { ...m, content: '🔧 调用工具：' + m.params.toolCalls.map((t) => t.name).join(', ') };
+      }
+      return m;
+    });
   } catch (err) {
     notify('加载会话失败：' + err.message, 'error');
   }

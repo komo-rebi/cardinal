@@ -2,8 +2,15 @@ package com.study.agent.chat.domain.port;
 
 import java.util.List;
 
+import com.study.agent.chat.domain.model.SessionEntry;
+
 /**
  * Port：会话与消息的持久化仓储（仓储模式：接口在领域层，实现在外层适配器）。
+ *
+ * 【本单收薄】树坐标（parent/leaf）的编排已升格为领域聚合 {@link com.study.agent.chat.domain.model.SessionTree}
+ * ——投影正确性的唯一真源是领域内存投影。本接口只剩纯持久化语义四个方法：
+ * 存一条（saveEntry）、读全量（loadEntries）、读写当前位置指针（loadLeafEntryId/saveLeafEntryId）。
+ * 递归 CTE 之类的查询优化是实现层自由，不再是契约的一部分。
  *
  * 换存储技术（PostgreSQL → H2 → 内存）只换 adapter/persistence 下的实现类，
  * 应用层与接口层零改动——这是依赖倒置在这个项目里最直接的收益。
@@ -45,14 +52,31 @@ public interface ChatSessionRepository {
     /** 会话归属者（user_id）；会话不存在返回 null——归属校验专用（比 getSession 轻量）。 */
     String findOwner(String sessionId);
 
-    /** 追加事件消息（agent 切换等操作留痕；不进模型上下文、不占滑动窗口）。类型化领域事件：meta 结构由 SessionEvent.payload 决定。 */
-    void appendEvent(com.study.agent.chat.domain.model.SessionEvent event);
+    // ---- 会话树（pi 式 append-only 事件日志）的纯持久化语义（本 Port 的全部写读入口）----
+    // 存储的是"发生的既成事实"（树），发给模型的是每次现算的投影（SessionTree.projectToMessages）。
+    // 线性链是树的退化形态：parent = 前一条即为线性，行为与旧表完全一致。
 
-    /** 追加用户消息（paramsSnapshot 为本轮参数快照，序列化后落库）。 */
-    void appendUserMessage(String sessionId, String content, Object paramsSnapshot);
+    /**
+     * 持久化一个条目（所有入库动作——user/assistant/tool 存根/tool 结果/event——的唯一落点）：
+     * INSERT 一行 + 推进 chat_session.leaf_entry_id = 该条目（append-only 树上 leaf 永远指向最新事实）。
+     * entryId 由领域树生成（{@link SessionEntry.Draft#withEntryId} 回填），实现照抄落库；
+     * draft.entryId 为 null 时兜底生成（防御：正常路径领域保证有 id）。返回落库的 entryId。
+     */
+    String saveEntry(SessionEntry.Draft draft);
 
-    /** 追加 AI 回复消息（带统计与 trace 原文）。 */
-    void appendAssistantMessage(String sessionId, AssistantTurn turn);
+    /**
+     * 读会话的全部条目（时间正序，含所有分支）——领域聚合 SessionTree.of 的构建原料。
+     * 聚合自己从 leaf 沿 parent 找活跃路径；本方法不做路径计算。
+     * 条目的 payload 已解析为领域结构（{@link SessionEntry.Payload}），解析失败归入无载荷（投影脏数据防御）。
+     * 会话无消息 → 空列表。
+     */
+    List<SessionEntry> loadEntries(String sessionId);
+
+    /** 当前位置指针（chat_session.leaf_entry_id）。会话无消息/指针缺失 → null（首条消息挂树根）。 */
+    String loadLeafEntryId(String sessionId);
+
+    /** 显式写位置指针（不 touch 会话活跃时间）：回滚/分支切换 = 改指针，树上旧分支数据天然还在（未来能力，留口）。 */
+    void saveLeafEntryId(String sessionId, String entryId);
 
     /** 会话列表（含已归档，前端分组渲染）：仅该用户的（user_id 过滤），按最近更新排序。 */
     List<SessionView> listSessions(String userId);
@@ -83,15 +107,6 @@ public interface ChatSessionRepository {
     /** 取内置默认 agent 的人设（CLI 一次性问答用，不经过会话）。 */
     String findDefaultSystemPrompt();
 
-    /**
-     * 取会话最近 limit 条历史消息，按时间正序——多轮对话组装 LLM 上下文专用。
-     *
-     * 与 {@link #getSession} 的区别（两种读模型）：
-     * - getSession 给界面：全字段（渲染消息卡片要 tokens/trace/思考过程）
-     * - 本方法给 LLM：只要 role+content（对话文本），不搬大字段，SQL 直接 LIMIT 截断
-     */
-    List<HistoryMessage> findRecentMessages(String sessionId, int limit);
-
     /** 会话详情：会话信息 + 全部消息（按时间正序）。会话不存在返回 null。 */
     SessionDetail getSession(String sessionId);
 
@@ -121,9 +136,11 @@ public interface ChatSessionRepository {
                        String agentId, String agentName) {
     }
 
-    /** 消息行。user 行只有 content/paramsJson；assistant 行带统计与 trace。 */
+    /** 消息行。user 行只有 content/paramsJson；assistant 行带统计与 trace。entryId/parentId 为树坐标（旧数据为 null，前端平铺兼容）。 */
     record MessageRow(
             long id,
+            String entryId,
+            String parentId,
             String role,
             String content,
             String paramsJson,
@@ -143,12 +160,5 @@ public interface ChatSessionRepository {
 
     /** 会话详情：头部 + 消息。 */
     record SessionDetail(SessionView session, List<MessageRow> messages, String systemPrompt) {
-    }
-
-    /**
-     * 历史消息的最小形状：只要 role + content——组装 LLM messages 数组所需的一切。
-     * reasoning（思考过程）与 trace（协议原文）是给人看的，不回传给模型。
-     */
-    record HistoryMessage(String role, String content) {
     }
 }

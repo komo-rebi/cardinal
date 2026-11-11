@@ -191,6 +191,11 @@ export const MessageFlow = {
           <span>{{ m.content }}</span><span class="dim"> · {{ m.createdAt }}</span>
         </div>
 
+        <!-- 工具结果行（会话树中间态入库后出现在回放里）：紧凑展示，不走 AI 气泡 -->
+        <div v-else-if="m.role === 'tool'" class="msg-event">
+          <span class="dim">🔧 回填 {{ m.content }}</span><span class="dim"> · {{ m.createdAt }}</span>
+        </div>
+
         <div v-else class="msg ai" :class="{ error: m.error }">
           <!-- 思考过程：模型的内心戏，折叠在正文之上 -->
           <details v-if="m.reasoningContent && m.reasoningContent.trim()" class="think">

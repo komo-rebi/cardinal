@@ -37,8 +37,9 @@ export const TraceView = {
         <div class="trace-list">
           <template v-for="(m, idx) in state.messages" :key="idx">
             <!-- assistant 行之前：本轮时间线（user_in / llm_call / tool_exec） -->
+            <!-- assistant 行之前：本轮时间线（user_in / llm_call / tool_exec）；按 parentId 缩进成因果树（旧数据无 parentId → 平铺） -->
             <template v-for="(e, ti) in beforeSaved(idx)" :key="idx + '-' + ti">
-              <details class="trace-call tl-entry" :data-call-idx="idx" :open="isOpen(idx, ti)">
+              <details class="trace-call tl-entry" :data-call-idx="idx" :open="isOpen(idx, ti)" :style="entryIndent(e, idx)">
                 <summary>
                   <span class="role-badge call"><luc-icon :name="PHASE_ICON[e.phase] || 'circle'" :size="13"/> {{ e.title }}</span>
                   <span class="tl-chip storage" :class="e.storage"
@@ -131,6 +132,22 @@ export const TraceView = {
     },
   },
   methods: {
+    /** 树缩进：沿 parentId 上溯计深度（每层 18px）。旧数据无 id/parentId → 0 层平铺，向后兼容；防环上限 12 层。 */
+    depthOf(e, list) {
+      if (!e || !e.parentId) return 0;
+      const byId = new Map((list || []).filter((x) => x.id).map((x) => [x.id, x]));
+      let depth = 0;
+      let cur = e;
+      while (cur && cur.parentId && byId.has(cur.parentId) && depth < 12) {
+        cur = byId.get(cur.parentId);
+        depth += 1;
+      }
+      return depth;
+    },
+    entryIndent(e, idx) {
+      const depth = this.depthOf(e, (state.messages[idx] || {}).timeline);
+      return depth ? { marginLeft: depth * 18 + 'px' } : null;
+    },
     /** 该 assistant 消息携带的时间线中，落库标记之前的部分（user_in/llm_call/tool_exec）。 */
     beforeSaved(idx) {
       return (state.messages[idx].timeline || []).filter((e) => e.phase !== 'assistant_saved');

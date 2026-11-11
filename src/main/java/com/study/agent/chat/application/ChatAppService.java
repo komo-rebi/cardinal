@@ -6,11 +6,12 @@ import com.study.agent.chat.domain.port.ChatClient;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.model.ChatMessage;
 import com.study.agent.chat.domain.model.LlmChannel;
+import com.study.agent.chat.domain.model.SessionEntry;
 import com.study.agent.chat.domain.model.SessionEvent;
+import com.study.agent.chat.domain.model.SessionTree;
 import com.study.agent.chat.domain.model.SessionUsage;
 import com.study.agent.chat.domain.model.Turn;
 import com.study.agent.chat.domain.model.TurnPolicy;
-import com.study.agent.chat.domain.model.Turn;
 import com.study.agent.chat.domain.model.ChatRequest;
 import com.study.agent.chat.domain.model.ChatResponse;
 import com.study.agent.chat.domain.model.LlmCallTrace;
@@ -18,7 +19,6 @@ import com.study.agent.chat.domain.model.ToolCall;
 import com.study.agent.chat.domain.model.ToolDefinition;
 import com.study.agent.chat.domain.model.TimelineEntry;
 import com.study.agent.chat.domain.model.ToolExecution;
-import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.port.Tool;
 import com.study.agent.chat.domain.port.ToolRegistry;
 import org.slf4j.Logger;
@@ -46,13 +46,6 @@ public class ChatAppService {
     // 默认人设常量在 ChatSessionRepository（仅作启动 seed 与兜底）；改人设 = 改库，不再改代码。
 
     /**
-     * 历史上限（条数，滑动窗口）：超过就丢最老的。
-     * 20 条 ≈ 10 轮问答，短对话远够用且不会撞上下文窗口；
-     * 为什么不用 token 数精确截断：要先知道每条消息的 token 数（现在没存），目标是 4 的活。
-     */
-    public static final int HISTORY_MAX_MESSAGES = 20;
-
-    /**
      * 事件 type 常量（向后兼容引用）：类型化后真值在 SessionEvent.EventType.AGENT_SWITCH.code()。
      * 新增事件类型请加枚举值，不再加字符串常量。
      *
@@ -60,6 +53,13 @@ public class ChatAppService {
      */
     @Deprecated(forRemoval = false)
     public static final String EVENT_TYPE_AGENT_SWITCH = SessionEvent.EventType.AGENT_SWITCH.code();
+
+    /**
+     * 一轮提问的执行策略（工具轮次 + 上下文窗口）：全应用同一份默认值。
+     * 投影（SessionTree.projectToMessages）与工具循环（doAsk）都从这里取约束——
+     * 未来按 agent/请求解析不同策略时只改这一个装配点。
+     */
+    private static final TurnPolicy DEFAULT_POLICY = TurnPolicy.defaults();
 
     private final ChatClient chatClient; // 只依赖 Port，不依赖实现
     private final LlmProperties properties;
@@ -106,7 +106,8 @@ public class ChatAppService {
         }
     }
 
-    /** 一次提问的完整结果：文本 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文 + 会话生效人设与 agent。 */
+    /** 一次提问的完整结果：文本 + 用量 + 终止原因 + 思考过程 + 模型 + 协议原文 + 会话生效人设与 agent。
+     * lastEntryId：本轮树上最后一个事实的 entryId（无入库时为 null）——最终回复行的挂接点。 */
     public record AskResult(
             String sessionId,
             String reply,
@@ -123,7 +124,8 @@ public class ChatAppService {
             /** 本轮工具执行明细（点单原文+结果原文；空 = 未用工具）。 */
             List<ToolExecution> toolExecutions,
             /** 本轮完整执行时间线（多跳 LLM 调用/工具执行/落库动作，按发生顺序；含存储标注）。 */
-            List<TimelineEntry> timeline
+            List<TimelineEntry> timeline,
+            String lastEntryId
     ) {
     }
 
@@ -139,12 +141,12 @@ public class ChatAppService {
 
     /** 旧签名保留：一次性调用，不入库（CLI 模式用）；人设取内置默认 agent。 */
     public AskResult ask(String userInput) {
-        return doAsk(userInput, AskOptions.defaults(), List.of(), store.findDefaultSystemPrompt());
+        return doAsk(userInput, AskOptions.defaults(), List.of(), store.findDefaultSystemPrompt(), null, null);
     }
 
     /** 不入库的单次调用（保留旧签名，等价于无历史的多轮调用）；人设取内置默认 agent。 */
     public AskResult ask(String userInput, AskOptions options) {
-        return doAsk(userInput, options, List.of(), store.findDefaultSystemPrompt());
+        return doAsk(userInput, options, List.of(), store.findDefaultSystemPrompt(), null, null);
     }
 
     /**
@@ -174,21 +176,34 @@ public class ChatAppService {
                 userInput, options.model(), options.temperature(), options.topP(), options.maxTokens(), options.n(),
                 options.stop(), options.seed());
 
-        // 顺序关键：先取历史再落库本轮消息。若反过来，本轮问题会同时出现在历史尾部和 user 消息里，重复发给模型
-        List<ChatMessage> history = loadHistory(sid);
+        // 顺序关键：先投影再落库本轮消息。若反过来，本轮问题会同时出现在上下文尾部和 user 消息里，重复发给模型
+        // 一次 turn 的编排：loadEntries→建 SessionTree→投影→append→持久化——
+        // 领域聚合接管树坐标与截断投影，本类只做流程编排，不再手工算 parent/维护 leaf
+        SessionTree tree = loadTree(sid);
+        List<ChatMessage> history = tree.projectToMessages(DEFAULT_POLICY);
+        log.info("[chat] 投影上下文 {} 条（树上 {} 条，窗口 {} 条）",
+                history.size(), tree.entries().size(), DEFAULT_POLICY.maxMessages());
         // 生效人设每轮实时组装（会话覆盖 > agent 模板）：agent 改模板或会话换 agent，下一轮立即生效
         ChatSessionRepository.AgentBinding binding = store.findBinding(sid);
         String systemPrompt = binding == null ? null : binding.systemPrompt();
         if (systemPrompt == null || systemPrompt.isBlank()) {
             systemPrompt = ChatSessionRepository.DEFAULT_SYSTEM_PROMPT; // 会话行缺失时的最后防线
         }
+        // 本轮 user 行挂当前 leaf 下（新会话 null = 树根）：树分配 entryId → 持久化照抄
+        String userEntryId = null;
         try {
-            store.appendUserMessage(sid, userInput, options);
+            SessionEntry.Draft userDraft = SessionEntry.Draft.simple(
+                    SessionEntry.Type.USER, sid, userInput, toJsonSafe(options), tree.leaf());
+            userEntryId = tree.append(tree.leaf(), userDraft);
+            store.saveEntry(userDraft.withEntryId(userEntryId));
         } catch (Exception e) {
             log.error("[store] 保存用户消息失败 sessionId={}", sid, e);
         }
-        AskResult result = doAsk(userInput, options, history, systemPrompt);
-        saveAssistantTurn(sid, result, systemPrompt);
+        // 中间态落库钩子：user 行入树成功才启用（挂接点缺失时硬入库会断链，宁可丢中间态不丢对话）
+        ToolEntrySink sink = userEntryId == null ? null : new StoreToolEntrySink(sid, tree);
+        AskResult result = doAsk(userInput, options, history, systemPrompt, sink, userEntryId);
+        // 最终回复挂在本轮树上最后一个事实后面（无工具轮 = user 行；有工具轮 = 最后一条 tool 结果/存根行）
+        saveAssistantTurn(sid, result, systemPrompt, result.lastEntryId());
         return new AskResult(
                 sid,
                 result.reply(),
@@ -203,7 +218,8 @@ public class ChatAppService {
                 binding == null ? null : binding.agentId(),
                 binding == null ? null : binding.agentName(),
                 result.toolExecutions(),
-                result.timeline());
+                result.timeline(),
+                result.lastEntryId());
     }
 
     /**
@@ -238,13 +254,28 @@ public class ChatAppService {
             throw new java.util.NoSuchElementException("会话不存在: " + sessionId);
         }
         String event = "切换 Agent：" + current.agentName() + " → " + target.name();
+        // 事件也上树（占位不进投影，投影按 EVENT 类型跳过）：树上事实完整，事件挂当前 leaf 下
+        String leafBeforeSwitch;
+        try {
+            leafBeforeSwitch = store.loadLeafEntryId(sessionId);
+        } catch (Exception e) {
+            log.error("[store] 读 leaf 失败（事件照发，不挂树）sessionId={}", sessionId, e);
+            leafBeforeSwitch = null;
+        }
         // 类型化领域事件（SessionEvent）：EventType.code 落入 params_json.type，历史数据结构不变（零消费方兼容）；
         // Map.of 不接受 null → agentId 为空时用空串兜底（不能 String.valueOf，那会写入 "null" 字符串）
-        store.appendEvent(SessionEvent.now(sessionId, SessionEvent.EventType.AGENT_SWITCH, event,
+        SessionEvent event0 = SessionEvent.now(sessionId, SessionEvent.EventType.AGENT_SWITCH, event,
                 java.util.Map.of(
                         "type", SessionEvent.EventType.AGENT_SWITCH.code(),
                         "fromAgentId", current.agentId() == null ? "" : current.agentId(),
-                        "toAgentId", targetId)));
+                        "toAgentId", targetId),
+                leafBeforeSwitch);
+        try {
+            store.saveEntry(SessionEntry.Draft.simple(SessionEntry.Type.EVENT, sessionId,
+                    event0.content(), toJsonSafe(event0.payload()), event0.parentEntryId()));
+        } catch (Exception e) {
+            log.error("[store] 事件留痕入库失败（切换已生效，仅丢留痕）sessionId={}", sessionId, e);
+        }
         log.info("[chat] 切换 agent sessionId={} {} -> {}", sessionId, current.agentId(), targetId);
         // 切换时清了会话级覆盖，新政效人设即新 agent 的模板
         return new AgentSwitchResult(sessionId, targetId, target.name(), target.systemPrompt(), event);
@@ -291,15 +322,20 @@ public class ChatAppService {
     }
 
     /**
-     * 纯调用：不碰存储。history 为该会话的历史消息（不含本轮，正序）；
-     * systemPrompt 由调用方解析好（库里读），这里只负责拼装发送。
+     * 纯调用：不碰存储（中间态入库通过 sink 注入，CLI 传 null 保持无库语义）。history 为该会话的历史消息（不含本轮，正序）；
+     * systemPrompt 由调用方解析好（库里读），这里只负责拼装发送；parentEntryId 为本轮树上挂接点（user 行 entryId，无入库时 null）。
      * 返回的 AskResult.sessionId 恒为 null。
      */
-    private AskResult doAsk(String userInput, AskOptions options, List<ChatMessage> history, String systemPrompt) {
+    private AskResult doAsk(String userInput, AskOptions options, List<ChatMessage> history, String systemPrompt,
+                            ToolEntrySink sink, String parentEntryId) {
         String model = isBlank(options.model()) ? properties.model() : options.model();
         log.info("[chat] 提问: {}, 参数: model={}, temperature={}, topP={}, maxTokens={}, n={}, stop={}, seed={}",
                 userInput, model, options.temperature(), options.topP(), options.maxTokens(), options.n(),
                 options.stop(), options.seed());
+
+        // 树挂接点推进：本轮每个事实挂在 hookParent 下，初始值 = user 行（null = 树根）；
+        // 中间态每次入库后推进到新 entryId，最终回复挂在本轮最后一个事实后面
+        String hookParent = parentEntryId;
 
         // 多轮上下文组装（Turn 接管，4-1 前置结构重构）：system(每轮现拼) + 历史 + 本轮 user
         // 状态在 Turn 里 append-only 累积；system 不入库 → 中途换人设，下一轮立即生效
@@ -338,7 +374,8 @@ public class ChatAppService {
 
         turn.markCalling();
         ChatResponse response = chatClient.complete(request);
-        timeline.add(TimelineEntry.now("llm_call", "模型调用 #1", TimelineEntry.MEMORY,
+        // 时间线树化：顶层 user_in ← 各跳 llm_call；工具块挂当前跳（前端按 parentId 缩进）
+        timeline.add(TimelineEntry.nowAt("llm_call_1", "user_in", "llm_call", "模型调用 #1", TimelineEntry.MEMORY,
                 "随响应返回前端 + 应用日志（不落库；最后一跳另存 trace_json）",
                 null));
         timeline.set(timeline.size() - 1, withTraceDetail(timeline.get(timeline.size() - 1), response.trace()));
@@ -352,9 +389,9 @@ public class ChatAppService {
         // 现在 while 包住四拍，模型连点几张、连轮点单都执行，直到不再点单或达到轮次上限。
         List<ToolExecution> toolExecutions = new ArrayList<>();
         // Turn 状态机：RECEIVED → CALLING ↔ TOOL_EXECUTING → ANSWERED；跳与跳之间靠 snapshot 整体重发
-        // 轮次预算（TurnPolicy 值对象，内联魔法数字领域化）：防模型无限点单；
+        // 轮次预算（TurnPolicy 值对象）：防模型无限点单；投影窗口同源（DEFAULT_POLICY）——
         // 未来深度调研等模式可解析出不同 policy，不改流程代码
-        final TurnPolicy policy = TurnPolicy.defaults();
+        final TurnPolicy policy = DEFAULT_POLICY;
         int round = 0;
         while (response.message().toolCalls() != null && !response.message().toolCalls().isEmpty()) {
             if (++round > policy.maxRounds()) {
@@ -368,6 +405,12 @@ public class ChatAppService {
             turn.markToolExecuting();
             // 点单存根原样回传（协议要求：tool 结果靠 tool_call_id 挂在它下面）
             turn.appendStub(response.message().toolCalls());
+            // 中间态入库：存根行（模型点单是既成事实，刷新回放/存根回传协议从此由库数据保证）
+            String stubEntryId = null;
+            if (sink != null) {
+                stubEntryId = sink.onStub(response.message().toolCalls(), hookParent);
+                if (stubEntryId != null) hookParent = stubEntryId;
+            }
             for (ToolCall call : response.message().toolCalls()) {
                 Tool tool = enabledTools.stream()
                         .filter(t -> t.definition().name().equals(call.name()))
@@ -385,11 +428,17 @@ public class ChatAppService {
                     }
                 }
                 turn.appendResult(call.id(), result);
+                // 中间态入库：结果行（结果也是既成事实；存根持久化失败时退而挂当前 hookParent，不丢内容）
+                if (sink != null) {
+                    String resultEntryId = sink.onToolResult(call.id(), result,
+                            stubEntryId != null ? stubEntryId : hookParent);
+                    if (resultEntryId != null) hookParent = resultEntryId;
+                }
                 toolExecutions.add(new ToolExecution(call.name(), call.argumentsJson(), result));
                 log.info("[chat] 工具回填: {}({}) -> {}", call.name(), call.id(), abbreviate(result, 200));
             }
 
-            // 工具执行条目：点单原文+结果原文合并成一份详情；落库在 assistant 行 params_json
+            // 工具执行条目（挂当前跳 llm_call）：点单原文+结果原文合并成一份详情；中间态已独立入库（存根行+结果行）
             String toolDetail;
             try {
                 toolDetail = toJsonSafe(response.message().toolCalls());
@@ -399,10 +448,10 @@ public class ChatAppService {
             String execDetail = toolDetail == null ? null : toolDetail + "\n---- 执行结果 ----\n"
                     + toolExecutions.subList(toolExecutions.size() - response.message().toolCalls().size(), toolExecutions.size())
                     .stream().map(e -> e.toolName() + " -> " + e.result()).collect(java.util.stream.Collectors.joining("\n"));
-            timeline.add(TimelineEntry.now("tool_exec",
+            timeline.add(TimelineEntry.nowAt("tool_exec_" + round, "llm_call_" + round, "tool_exec",
                     "工具执行 " + response.message().toolCalls().stream().map(ToolCall::name).toList(),
                     TimelineEntry.DB,
-                    "chat_message 表（assistant 行 params_json 列，随回复落库）",
+                    "chat_message 表（存根行 role=assistant(params_json.toolCalls) + 结果行 role=tool(params_json.toolCallId)）",
                     execDetail));
 
             turn.markCalling();
@@ -420,7 +469,7 @@ public class ChatAppService {
                     null,
                     toolsForRequest);
             response = chatClient.complete(nextRequest);
-            timeline.add(TimelineEntry.now("llm_call", "模型调用 #" + (round + 1), TimelineEntry.MEMORY,
+            timeline.add(TimelineEntry.nowAt("llm_call_" + (round + 1), "user_in", "llm_call", "模型调用 #" + (round + 1), TimelineEntry.MEMORY,
                     "随响应返回前端 + 应用日志（不落库；最后一跳另存 trace_json）",
                     toJsonSafe(response.trace())));
             log.info("[chat] 回填后第 {} 跳: finishReason={}, usage={}, 内容={}",
@@ -445,12 +494,13 @@ public class ChatAppService {
                 null,
                 null,
                 toolExecutions,
-                List.copyOf(timeline));
+                List.copyOf(timeline),
+                hookParent);
     }
 
-    /** 时间线条目补详情（trace JSON 原文）；record 不可变，用重建追加。 */
+    /** 时间线条目补详情（trace JSON 原文）；record 不可变，用重建追加（id/parentId 因果结构保留）。 */
     private TimelineEntry withTraceDetail(TimelineEntry e, LlmCallTrace trace) {
-        return new TimelineEntry(e.at(), e.phase(), e.title(), e.storage(), e.storageNote(), toJsonSafe(trace));
+        return new TimelineEntry(e.id(), e.parentId(), e.at(), e.phase(), e.title(), e.storage(), e.storageNote(), toJsonSafe(trace));
     }
 
     /** 日志用：长文本截断，避免刷屏。 */
@@ -460,45 +510,28 @@ public class ChatAppService {
     }
 
     /**
-     * 载入会话历史并映射为 ChatMessage（多轮上下文）。
-     *
-     * 只取 role+content：reasoning 是给人看的思考过程，trace 是给排查用的协议原文，
-     * 模型下一轮只需要对话文本（推理模型厂商也不建议把 reasoning_content 回传）。
-     * 载入失败退化为单轮对话：少带历史不该让本轮问答直接失败。
+     * 加载会话树（读侧入口）：loadEntries + loadLeafEntryId → SessionTree.of。
+     * 加载失败退化为空树（投影得空上下文）：少带历史不该让本轮问答直接失败。
      */
-    private List<ChatMessage> loadHistory(String sessionId) {
-        List<ChatSessionRepository.HistoryMessage> rows;
+    private SessionTree loadTree(String sessionId) {
         try {
-            rows = store.findRecentMessages(sessionId, HISTORY_MAX_MESSAGES);
+            return SessionTree.of(sessionId, store.loadEntries(sessionId), store.loadLeafEntryId(sessionId));
         } catch (Exception e) {
-            log.error("[store] 载入历史失败，本轮退化为单轮对话 sessionId={}", sessionId, e);
-            return List.of();
+            log.error("[store] 加载会话树失败，本轮退化为单轮对话 sessionId={}", sessionId, e);
+            return SessionTree.of(sessionId, List.of(), null);
         }
-        List<ChatMessage> messages = new ArrayList<>();
-        for (ChatSessionRepository.HistoryMessage row : rows) {
-            // 库里只写入 user/assistant 两种角色；event 是操作留痕（如切换 agent），刻意不进模型上下文；
-            // 其余未知角色按脏数据处理：跳过而不是让对话挂掉
-            switch (row.role()) {
-                case "user" -> messages.add(ChatMessage.user(row.content()));
-                case "assistant" -> messages.add(ChatMessage.assistant(row.content()));
-                case "event" -> { /* 操作留痕不进上下文（findRecentMessages 已排除，这里双保险） */ }
-                default -> log.warn("[chat] 跳过未知角色的历史消息 role={}", row.role());
-            }
-        }
-        log.info("[chat] 载入历史 {} 条（上限 {} 条）", messages.size(), HISTORY_MAX_MESSAGES);
-        return messages;
     }
 
-    /** AI 回复入库；失败只记日志，不影响返回。params_json 对象化：{toolExecutions, timeline}（旧数据是纯数组，读侧兼容）。 */
-    private void saveAssistantTurn(String sessionId, AskResult result, String systemPromptSnapshot) {
+    /** AI 回复入库（挂在 parentEntryId 下）；失败只记日志，不影响返回。params_json 对象化：{toolExecutions, timeline}（旧数据是纯数组，读侧兼容）。 */
+    private void saveAssistantTurn(String sessionId, AskResult result, String systemPromptSnapshot, String parentEntryId) {
         try {
             ChatResponse.TokenUsage u = result.usage();
-            // 时间线补上“回复落库”这条（它在落库动作发生时才能记）
+            // 时间线补上“回复落库”这条（它在落库动作发生时才能记）：顶层条目，与 user_in 同级
             java.util.List<TimelineEntry> timeline = new ArrayList<>(result.timeline() == null ? List.of() : result.timeline());
             timeline.add(TimelineEntry.now("assistant_saved", "AI 回复入库", TimelineEntry.DB,
                     "chat_message 表（assistant 行：正文/用量 + params_json 存工具明细与时间线）",
                     null));
-            store.appendAssistantMessage(sessionId, new ChatSessionRepository.AssistantTurn(
+            store.saveEntry(SessionEntry.Draft.fromAssistant(sessionId, new ChatSessionRepository.AssistantTurn(
                     result.reply(),
                     result.reasoningContent(),
                     result.requestedModel(),
@@ -516,7 +549,8 @@ public class ChatAppService {
                             // 轻量审计：回复落库时快照当时生效的人设（system 不入库、每轮现拼，
                             // 不快照则"这条回复当时用的哪版人设"永远无法回答）；
                             // 参数来自 askInSession（doAsk 返回的 result.systemPrompt 恒 null，不能用）
-                            "systemPrompt", systemPromptSnapshot == null ? "" : systemPromptSnapshot))));
+                            "systemPrompt", systemPromptSnapshot == null ? "" : systemPromptSnapshot))),
+                parentEntryId));
         } catch (Exception e) {
             log.error("[store] 保存 AI 回复失败 sessionId={}", sessionId, e);
         }
@@ -530,7 +564,60 @@ public class ChatAppService {
         }
     }
 
+    /**
+     * 工具轮中间态入库钩子：每跳的存根行与每条结果行入库时调用（返回 entryId 供后续挂接）。
+     * CLI 一次性问答传 null——doAsk 保持纯调用语义（不碰存储），入库动作由会话路径显式注入。
+     */
+    interface ToolEntrySink {
+        /** assistant(toolCalls) 存根行入库（一张单可能含多个调用，一行带全部）。返回新 entryId。 */
+        String onStub(List<ToolCall> calls, String parentEntryId);
+
+        /** role=tool 结果行入库。返回新 entryId。 */
+        String onToolResult(String callId, String result, String parentEntryId);
+    }
+
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    /** 钩子的存储实现：树 + 仓储双写——内存树即时挂接（下一次 append 的 parent），仓储照抄落库。
+     *  存根行 params_json={toolCalls:[…]}，结果行 params_json={toolCallId}——投影重建协议的数据基础。 */
+    private final class StoreToolEntrySink implements ToolEntrySink {
+        private final String sessionId;
+        private final SessionTree tree;
+
+        StoreToolEntrySink(String sessionId, SessionTree tree) {
+            this.sessionId = sessionId;
+            this.tree = tree;
+        }
+
+        @Override
+        public String onStub(List<ToolCall> calls, String parentEntryId) {
+            try {
+                SessionEntry.Draft draft = SessionEntry.Draft.simple(
+                        SessionEntry.Type.TOOL_CALL, sessionId,
+                        "", // content 协议上为空（模型不说话只点单）
+                        toJsonSafe(java.util.Map.of("toolCalls", calls)), parentEntryId);
+                String entryId = tree.append(parentEntryId, draft);
+                return store.saveEntry(draft.withEntryId(entryId));
+            } catch (Exception e) {
+                log.error("[store] 工具存根行入库失败（对话不受影响）sessionId={}", sessionId, e);
+                return null;
+            }
+        }
+
+        @Override
+        public String onToolResult(String callId, String result, String parentEntryId) {
+            try {
+                SessionEntry.Draft draft = SessionEntry.Draft.simple(
+                        SessionEntry.Type.TOOL_RESULT, sessionId, result,
+                        toJsonSafe(java.util.Map.of("toolCallId", callId)), parentEntryId);
+                String entryId = tree.append(parentEntryId, draft);
+                return store.saveEntry(draft.withEntryId(entryId));
+            } catch (Exception e) {
+                log.error("[store] 工具结果行入库失败（对话不受影响）sessionId={}", sessionId, e);
+                return null;
+            }
+        }
     }
 }

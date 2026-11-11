@@ -15,7 +15,8 @@ import java.util.Map;
  * 【事件与消息的区别】事件不进模型上下文（模型不需要知道"你被切换过"），
  * 也不占滑动窗口名额——它是给人（审计/追溯）看的，不是给模型看的。
  */
-public record SessionEvent(String sessionId, EventType type, String content, Map<String, Object> payload, LocalDateTime at) {
+public record SessionEvent(String sessionId, EventType type, String content, Map<String, Object> payload,
+                           String parentEntryId, LocalDateTime at) {
 
     /** 事件类型：code 是落库到 params_json 的稳定标识（已有数据兼容，不可改名）。 */
     public enum EventType {
@@ -34,8 +35,9 @@ public record SessionEvent(String sessionId, EventType type, String content, Map
         }
     }
 
-    /** 工厂：发生时刻=现在（事件的 at 是事实发生时间，不由调用方指定）。 */
-    public static SessionEvent now(String sessionId, EventType type, String content, Map<String, Object> payload) {
-        return new SessionEvent(sessionId, type, content, payload, LocalDateTime.now());
+    /** 工厂：发生时刻=现在（事件的 at 是事实发生时间，不由调用方指定）；挂在 parentEntryId 下（null = 树根）。 */
+    public static SessionEvent now(String sessionId, EventType type, String content,
+                                   Map<String, Object> payload, String parentEntryId) {
+        return new SessionEvent(sessionId, type, content, payload, parentEntryId, LocalDateTime.now());
     }
 }

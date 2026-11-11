@@ -294,8 +294,10 @@ public class ChatController {
     // 精确到秒：调用详情抽屉要用 createdAt 反推请求发出时刻（差 elapsedMillis），分钟级精度不够
   private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss");
 
-    /** 历史消息视图：字段名刻意与 AskReply 子集同名，前端不加第二套渲染逻辑。 */
+    /** 历史消息视图：字段名刻意与 AskReply 子集同名，前端不加第二套渲染逻辑。entryId/parentId 为树坐标（旧数据 null，前端平铺兼容）。 */
     public record MessageView(
+            String entryId,
+            String parentId,
             String role,
             String content,
             Object params,
@@ -311,6 +313,8 @@ public class ChatController {
 
     private MessageView toMessageView(ChatSessionRepository.MessageRow row) {
         return new MessageView(
+                row.entryId(),
+                row.parentId(),
                 row.role(),
                 row.content(),
                 parseJson(row.paramsJson()),
