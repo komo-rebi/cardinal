@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>架构设计 · study-pi Agent</title>
+<style>
+:root {
+  --bd: #e5e7eb; --bd-soft: #f0f1f3; --muted: #9ca3af; --dim: #6b7280;
+  --pri: #3b82f6; --pri-soft: #eff6ff; --bg: #fafafa; --bg-alt: #f3f4f6;
+  --text: #111827; --amber: #b45309; --amber-bg: #fef3c7;
+  --violet: #7c3aed; --violet-bg: #ede9fe; --green: #047857; --green-bg: #d1fae5;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+.wrap { max-width: 900px; margin: 0 auto; padding: 28px 20px 80px; }
+h1 { font-size: 21px; display: inline; }
+.sub { color: var(--dim); font-size: 13px; margin: 4px 0 22px; }
+.sub b { color: var(--pri); }
+.refresh { float: right; font-size: 12px; color: var(--pri); cursor: pointer; border: 1px solid var(--bd); border-radius: 8px; padding: 4px 14px; background: #fff; }
+.refresh:hover { background: var(--pri-soft); }
+
+/* ---- 首屏：架构图 ---- */
+.diagram { position: relative; background: #fff; border: 1px solid var(--bd); border-radius: 14px; padding: 26px 18px 18px; min-height: 430px; }
+.diagram svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.row { display: flex; justify-content: center; gap: 60px; position: relative; z-index: 2; }
+.row + .row { margin-top: 64px; }
+.nbox { background: #fff; border: 2px solid var(--bd); border-radius: 12px; padding: 10px 16px; cursor: pointer; min-width: 168px; transition: all .15s; position: relative; z-index: 2; }
+.nbox:hover { border-color: var(--pri); box-shadow: 0 4px 14px rgba(59,130,246,.14); transform: translateY(-1px); }
+.nbox .tname { font-size: 13.5px; font-weight: 700; color: var(--pri); font-family: ui-monospace, Consolas, monospace; }
+.nbox .trows { font-size: 10.5px; background: var(--pri-soft); color: var(--pri); border-radius: 10px; padding: 0 8px; margin-left: 6px; font-weight: 600; }
+.nbox .tdesc { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+.nbox.core { border-color: var(--pri); background: var(--pri-soft); }
+.nbox.core .tname { font-size: 14.5px; }
+.nbox .mini-roles { display: flex; gap: 4px; margin-top: 6px; }
+.nbox .mr { font-size: 10px; border-radius: 4px; padding: 0 6px; font-weight: 600; }
+.hint { text-align: center; color: var(--muted); font-size: 12px; margin-top: 18px; }
+.concepts { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 22px; }
+.cbox { border: 1px dashed var(--bd); background: var(--bg-alt); border-radius: 10px; padding: 8px 16px; font-size: 12.5px; color: var(--dim); cursor: pointer; }
+.cbox:hover { border-color: var(--pri); color: var(--pri); }
+
+/* ---- 详情视图 ---- */
+.back { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--pri); cursor: pointer; margin-bottom: 14px; border: 1px solid var(--bd); background: #fff; border-radius: 8px; padding: 4px 14px; }
+.back:hover { background: var(--pri-soft); }
+.detail h1 { font-size: 18px; }
+.detail .lede { color: var(--dim); font-size: 13px; margin: 4px 0 18px; }
+.card { background: #fff; border: 1px solid var(--bd); border-radius: 12px; padding: 16px 20px; margin-bottom: 14px; }
+.card h3 { font-size: 14px; margin-bottom: 8px; }
+.card p { font-size: 13px; color: var(--dim); }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; padding: 7px 12px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--bd-soft); }
+td { padding: 6px 12px; border-bottom: 1px solid var(--bd-soft); vertical-align: top; }
+td code, p code, li code { background: var(--bg-alt); padding: 1px 6px; border-radius: 4px; font-size: 11.5px; }
+td.type { color: var(--violet); font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+tr:last-child td { border-bottom: none; }
+.badge { font-size: 11px; background: var(--pri-soft); color: var(--pri); border-radius: 20px; padding: 1px 10px; font-weight: 600; margin-left: 8px; vertical-align: 3px; }
+.tree { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+.tree ul { list-style: none; padding-left: 22px; border-left: 1px dashed var(--bd); margin-left: 6px; }
+.tree li { padding: 3px 0; }
+.node-tag { display: inline-block; min-width: 74px; text-align: center; border-radius: 5px; padding: 0 6px; font-size: 11px; font-weight: 700; margin-right: 6px; }
+.r-user .node-tag { background: #dbeafe; color: #1d4ed8; }
+.r-assistant .node-tag { background: var(--green-bg); color: var(--green); }
+.r-tool .node-tag { background: var(--amber-bg); color: var(--amber); }
+.node-body { color: var(--dim); }
+.node-params { color: var(--muted); font-size: 11px; }
+.err { color: #dc2626; font-size: 13px; }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="refresh" href="/" style="float:left;color:var(--dim)" title="回到 8180 聊天工作台">← 返回工作台</a>
+  <button class="refresh" onclick="load(true)">↻ 刷新</button>
+  <!-- 首屏：架构图 -->
+  <div id="home">
+    <h1>架构设计 · study-pi Agent</h1>
+    <div class="sub" id="meta">加载中…</div>
+    <div class="diagram" id="diagram">
+      <svg class="wires" id="wires"></svg>
+      <div class="row">
+        <div class="nbox" data-go="table:chat_user"><span class="tname">chat_user</span><span class="trows" data-rows="chat_user"></span><div class="tdesc">用户（目前就本机一个）</div></div>
+        <div class="nbox" data-go="table:llm_channel"><span class="tname">llm_channel</span><span class="trows" data-rows="llm_channel"></span><div class="tdesc">模型渠道（base_url/key/模型id）</div></div>
+      </div>
+      <div class="row">
+        <div class="nbox" data-go="table:chat_session"><span class="tname">chat_session</span><span class="trows" data-rows="chat_session"></span><div class="tdesc">会话头 + 人设绑定 + 树梢定位</div></div>
+        <div class="nbox" data-go="table:agent"><span class="tname">agent</span><span class="trows" data-rows="agent"></span><div class="tdesc">人设 + 工具权限白名单</div></div>
+        <div class="nbox" data-go="table:tool"><span class="tname">tool</span><span class="trows" data-rows="tool"></span><div class="tdesc">工具注册（schema/http 模板）</div></div>
+      </div>
+      <div class="row">
+        <div class="nbox core" data-go="table:chat_message"><span class="tname">chat_message</span><span class="trows" data-rows="chat_message"></span><div class="tdesc">对话主体 · 一棵 append-only 的树</div>
+          <div class="mini-roles"><span class="mr" style="background:#dbeafe;color:#1d4ed8">user</span><span class="mr" style="background:var(--green-bg);color:var(--green)">assistant</span><span class="mr" style="background:var(--amber-bg);color:var(--amber)">tool</span><span class="mr" style="background:var(--violet-bg);color:var(--violet)">event</span></div>
+        </div>
+      </div>
+      <div class="hint">点击任意表/卡片下钻详情 · 返回键在详情页左上</div>
+      <div class="concepts">
+        <div class="cbox" data-go="concept:params">🎭 params_json 按角色变脸</div>
+        <div class="cbox" data-go="concept:trace">🗃️ 协议原文存档（trace_json）</div>
+        <div class="cbox" data-go="concept:cheatsheet">📌 速查：每样东西存到哪</div>
+        <div class="cbox" data-go="sample">🌳 真实会话树样例</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 详情视图（点击后填充） -->
+  <div id="detail" class="hidden"></div>
+</div>
+
+<script>
+function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+let ARCH = null; // /api/architecture 缓存
+
+// ---- 手写说明（不变的理念，易变结构自动查） ----
+const TABLE_DESC = {
+  chat_message: '对话主体，核心表。每个节点一行，靠 entry_id + parent_id 链成树，append-only 只增不改。一跳对话 = 点单存根行 + 工具结果行 + … + 正文行；chat_session.leaf_entry_id 指向树梢，下次对话从树梢续。',
+  chat_session: '会话头：标题、归属用户、创建时定型的 agent（人设），以及 leaf_entry_id（当前活跃路径末端，即「树梢」）。归档/恢复只翻 archived 标志。',
+  tool: '工具注册表（界面「工具」页读写）。schema_json 是给模型的点单参数定义（JSON Schema），http_json 是 HTTP 型工具的调用模板；builtin=true 为代码内置工具。工具的调用结果不存这里——存在 chat_message 的 tool 行。',
+  agent: '人设：system_prompt + tool_ids 白名单（这个人设允许用哪些工具）。会话创建时绑定，之后不可换。',
+  llm_channel: '模型渠道：base_url / api_key / 模型 id / is_default。运行时真源就是这张表，界面「模型与参数」页直接读写；项目根 .env 只是启动播种用。',
+  chat_user: '用户。目前只有本机默认用户 u_local。',
+};
+const CONCEPTS = {
+  'concept:params': { title: '🎭 params_json 按角色变脸', html:
+    '<div class="card"><p>同一个字段，不同角色的行塞完全不同的东西。真源在树节点上，这里的都是「展示附件」——为「打开历史会话不用重放就能渲染」服务。</p></div>' +
+    '<div class="card"><table><tr><th>行角色</th><th>params_json 存什么</th></tr>' +
+    '<tr><td><b>assistant 点单存根行</b><br><span style="color:var(--muted)">content 为空</span></td><td><code>toolCalls: [{id, name, argumentsJson}]</code> —— 这跳要调什么工具、入参原文</td></tr>' +
+    '<tr><td><b>tool 结果行</b></td><td><code>toolName / toolCallId / argumentsJson</code> —— 结果与点单如何配对；结果原文在 content 列</td></tr>' +
+    '<tr><td><b>assistant 正文行</b></td><td><code>toolExecutions</code>（点单+结果配对）<code>timeline</code>（本轮 N 步时间线）<code>systemPrompt</code>（当时人设快照）</td></tr>' +
+    '<tr><td><b>event 留痕行</b></td><td>事件文案（如 agent 切换记录），entry_type=\'event\'</td></tr></table></div>' },
+  'concept:trace': { title: '🗃️ 协议原文存档（trace_json）', html:
+    '<div class="card"><p><b>trace_json 列</b>（正文行）= 最后一跳的完整协议存档：url / requestBody / responseBody / HTTP 状态 / 耗时。调用链弹窗「请求/应答」tab 展示的就是它。</p>' +
+    '<p style="margin-top:8px"><b>中间跳</b>的原文存在最终行 params_json.timeline 的 <code>llm_call.detail</code> 里（每跳一条）。</p>' +
+    '<p style="margin-top:8px"><b>计费</b>：prompt/completion/total/reasoning_tokens 是独立列，按行可查、按会话可 SUM。</p></div>' },
+  'concept:cheatsheet': { title: '📌 速查：每样东西存到哪', html:
+    '<div class="card"><table><tr><th>东西</th><th>位置</th></tr>' +
+    '<tr><td>工具列表（注册）</td><td><code>tool</code> 表</td></tr>' +
+    '<tr><td>工具调用结果</td><td><code>chat_message</code> 的 tool 行（content=结果原文）</td></tr>' +
+    '<tr><td>模型请求/应答原文</td><td>正文行 <code>trace_json</code> + timeline 的 <code>llm_call.detail</code>（中间跳）</td></tr>' +
+    '<tr><td>每跳思考</td><td><code>reasoning</code> 列（最终行）+ timeline llm_call 响应原文（中间跳）</td></tr>' +
+    '<tr><td>人设与工具权限</td><td><code>agent</code> 表</td></tr>' +
+    '<tr><td>模型渠道</td><td><code>llm_channel</code> 表</td></tr></table></div>' },
+};
+
+function tableDetail(name) {
+  const t = (ARCH.tables || []).find(function (x) { return x.table === name; });
+  const desc = TABLE_DESC[name] || '';
+  let cols = '';
+  (t && t.columns || []).forEach(function (c) {
+    cols += '<tr><td><code>' + esc(c.column_name) + '</code></td><td class="type">' + esc(c.data_type) + '</td><td>' +
+      (c.is_nullable === 'NO' ? 'NOT NULL ' : '') + (c.column_default ? '<span style="color:var(--muted)">default ' + esc(String(c.column_default).slice(0, 34)) + '</span>' : '') + '</td></tr>';
+  });
+  return '<div class="detail"><span class="back" onclick="go(null)">← 返回架构图</span>' +
+    '<h1><code style="font-size:17px;color:var(--pri)">' + esc(name) + '</code><span class="badge">' + (t && t.rows >= 0 ? t.rows + ' 行' : '—') + '</span></h1>' +
+    '<div class="lede">' + esc(desc) + '</div>' +
+    '<div class="card"><table><tr><th>列</th><th>类型</th><th>约束</th></tr>' + cols + '</table>' +
+    '<p style="margin-top:10px;font-size:12px">↑ 实时查自 information_schema，加列自动出现 · 生成于 ' + esc(ARCH.generatedAt) + '</p></div></div>';
+}
+
+function conceptDetail(key) {
+  const c = CONCEPTS['concept:' + key] || { title: '未知', html: '' };
+  return '<div class="detail"><span class="back" onclick="go(null)">← 返回架构图</span><h1>' + c.title + '</h1>' + c.html + '</div>';
+}
+
+function sampleDetail() {
+  const st = ARCH.sampleTree || {};
+  let inner;
+  if (st.empty || !st.nodes || !st.nodes.length) {
+    inner = '<div class="card"><p>暂无含工具调用的会话——先在对话里触发一次工具调用再回来看。</p></div>';
+  } else {
+    const byId = {}; st.nodes.forEach(function (n) { byId[n.entry_id] = n; });
+    const kids = {}; let roots = [];
+    st.nodes.forEach(function (n) {
+      if (n.parent_id && byId[n.parent_id]) (kids[n.parent_id] = kids[n.parent_id] || []).push(n); else roots.push(n);
+    });
+    function render(n) {
+      const cls = 'r-' + n.role;
+      const body = esc((n.content || '').replace(/\s+/g, ' ').slice(0, 90)) || '<i style="color:var(--muted)">（空内容）</i>';
+      const pk = (n.paramsKeys && n.paramsKeys.length) ? '<span class="node-params"> ← params: ' + esc(n.paramsKeys.join(', ')) + '</span>' : '';
+      let h = '<li class="' + cls + '"><span class="node-tag">' + esc(n.role) + '</span><span class="node-body">' + body + '</span>' + pk + '</li>';
+      const k = kids[n.entry_id] || [];
+      if (k.length) h += '<ul>' + k.map(render).join('') + '</ul>';
+      return h;
+    }
+    inner = '<div class="card"><p>最近一个含工具调用的会话，自动跟随数据变化。注意看：<b>tool 结果行通过 params.toolCallId 与点单配对</b>；正文行的 params 里带 toolExecutions/timeline 展示附件。</p></div>' +
+      '<div class="card"><h3>' + esc(st.title || '') + ' <span class="badge">' + st.nodes.length + ' 节点</span></h3>' +
+      '<ul class="tree" style="list-style:none;padding-left:0">' + roots.map(render).join('') + '</ul></div>';
+  }
+  return '<div class="detail"><span class="back" onclick="go(null)">← 返回架构图</span><h1>🌳 真实会话树样例</h1>' +
+    '<div class="lede">一跳对话在树上的真实形态（数据来自 ' + esc(ARCH.generatedAt) + ' 的自省接口）</div>' + inner + '</div>';
+}
+
+function go(target) {
+  const home = document.getElementById('home');
+  const detail = document.getElementById('detail');
+  if (!target) { home.classList.remove('hidden'); detail.classList.add('hidden'); drawWires(); return; }
+  let html;
+  if (target.indexOf('table:') === 0) html = tableDetail(target.slice(6));
+  else if (target.indexOf('concept:') === 0) html = conceptDetail(target.slice(8));
+  else if (target === 'sample') html = sampleDetail();
+  else return;
+  detail.innerHTML = html;
+  home.classList.add('hidden');
+  detail.classList.remove('hidden');
+  window.scrollTo(0, 0);
+}
+
+// ---- 连线：按盒子实际位置画（svg 线段） ----
+function drawWires() {
+  const dia = document.getElementById('diagram');
+  const svg = document.getElementById('wires');
+  if (!dia || !svg) return;
+  const dr = dia.getBoundingClientRect();
+  const boxes = Array.prototype.map.call(dia.querySelectorAll('.nbox'), function (b) { return b; });
+  const pos = {};
+  boxes.forEach(function (b) { pos[b.querySelector('.tname').textContent] = b.getBoundingClientRect(); });
+  svg.setAttribute('width', dr.width); svg.setAttribute('height', dr.height);
+  svg.innerHTML = '';
+  function line(from, to, dashed, label) {
+    const f = pos[from], t = pos[to];
+    if (!f || !t) return;
+    const x1 = f.left + f.width / 2 - dr.left, y1 = f.bottom - dr.top;
+    const x2 = t.left + t.width / 2 - dr.left, y2 = t.top - dr.top;
+    const el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    const my = (y1 + y2) / 2;
+    el.setAttribute('d', 'M' + x1 + ',' + y1 + ' C' + x1 + ',' + my + ' ' + x2 + ',' + my + ' ' + x2 + ',' + y2);
+    el.setAttribute('fill', 'none'); el.setAttribute('stroke', dashed ? '#c7cbd1' : '#b6c6e3');
+    el.setAttribute('stroke-width', '1.6'); if (dashed) el.setAttribute('stroke-dasharray', '5,4');
+    svg.appendChild(el);
+    if (label) {
+      const tx = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      tx.setAttribute('x', (x1 + x2) / 2); tx.setAttribute('y', my - 4);
+      tx.setAttribute('text-anchor', 'middle'); tx.setAttribute('font-size', '10.5');
+      tx.setAttribute('fill', '#9ca3af'); tx.textContent = label;
+      svg.appendChild(tx);
+    }
+  }
+  line('chat_user', 'chat_session', false, '1 : N');
+  line('chat_session', 'agent', false, 'N : 1 绑定人设');
+  line('agent', 'tool', false, 'N : M 白名单');
+  line('chat_session', 'chat_message', false, '1 : N 会话树');
+  line('tool', 'chat_message', true, 'tool 行引用 toolName');
+  line('llm_channel', 'chat_message', true, '模型/计费记录');
+}
+
+async function load(force) {
+  try {
+    if (force || !ARCH) ARCH = await (await fetch('/api/architecture')).json();
+    document.getElementById('meta').innerHTML =
+      '生成于 ' + esc(ARCH.generatedAt) + ' · ' + esc((ARCH.dbVersion || '').slice(0, 26)) +
+      ' · 由 <b>/api/architecture</b> 实时自省生成，架构变动自动反映';
+    (ARCH.tables || []).forEach(function (t) {
+      const el = document.querySelector('[data-rows="' + t.table + '"]');
+      if (el) el.textContent = t.rows >= 0 ? t.rows + '行' : '';
+    });
+    go(null);
+  } catch (e) {
+    document.getElementById('meta').innerHTML = '<span class="err">加载失败：' + esc(e.message) + '（后端 8180 是否在跑？）</span>';
+  }
+}
+
+document.querySelectorAll('[data-go]').forEach(function (el) {
+  el.addEventListener('click', function () { go(el.getAttribute('data-go')); });
+});
+window.addEventListener('resize', function () { if (!document.getElementById('home').classList.contains('hidden')) drawWires(); });
+load();
+</script>
+</body>
+</html>

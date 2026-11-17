@@ -1,4 +1,4 @@
-package com.study.agent.chat.domain.model;
+package com.study.agent.chat.domain.model.valueobj;
 
 /**
  * 值对象：一轮提问执行时间线的单条记录（学习计划 3-2 可观测性强化）。

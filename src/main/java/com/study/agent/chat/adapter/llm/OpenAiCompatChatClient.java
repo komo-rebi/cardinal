@@ -3,13 +3,14 @@ package com.study.agent.chat.adapter.llm;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.study.agent.chat.domain.model.ChatMessage;
-import com.study.agent.chat.domain.model.ChatRequest;
-import com.study.agent.chat.domain.model.ChatResponse;
-import com.study.agent.chat.domain.model.LlmCallTrace;
-import com.study.agent.chat.domain.model.LlmEndpoint;
-import com.study.agent.chat.domain.model.ToolCall;
-import com.study.agent.chat.domain.model.ToolDefinition;
+import com.study.agent.chat.domain.model.valueobj.ChatMessage;
+import com.study.agent.chat.domain.model.valueobj.LlmCallTrace;
+import com.study.agent.chat.domain.model.valueobj.LlmReply;
+import com.study.agent.chat.domain.model.valueobj.LlmEndpoint;
+import com.study.agent.chat.domain.model.valueobj.LlmRequest;
+import com.study.agent.chat.domain.model.valueobj.LlmResponse;
+import com.study.agent.chat.domain.model.valueobj.ToolCall;
+import com.study.agent.chat.domain.model.entity.ToolDefinition;
 import com.study.agent.chat.domain.port.ChatClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,7 +29,7 @@ import java.time.Duration;
  * 便于直接观察协议原文——这正是学习目的。Jackson 只在本类出现，不渗入领域层。
  *
  * 【本次目标】学习计划 1-2：支持可调参数，并记录请求/响应原文（ADR-0008）
- * 【完成标准】返回的 ChatResponse.trace 与 IDEA 日志中的请求体逐字一致
+ * 【完成标准】返回的 LlmReply.trace 与 IDEA 日志中的请求体逐字一致
  *
  * 按开发规范：进入记输入日志、返回记输出日志、全程记耗时、异常记完整堆栈。
  */
@@ -93,7 +94,7 @@ public class OpenAiCompatChatClient implements ChatClient {
     }
 
     @Override
-    public ChatResponse complete(ChatRequest request) {
+    public LlmReply complete(LlmRequest request) {
         String requestBody = buildRequestBodyJson(request);
         String url = endpoint.baseUrl() + PATH_CHAT_COMPLETIONS;
         log.info("[llm] 请求开始: model={}, messages={}条, temperature={}, topP={}, maxTokens={}, n={}, stop={}, seed={}",
@@ -117,12 +118,12 @@ public class OpenAiCompatChatClient implements ChatClient {
             }
 
             LlmCallTrace trace = new LlmCallTrace(url, requestBody, responseBody, status, elapsedMillis);
-            ChatResponse response = parseResponse(responseBody, trace);
+            LlmReply reply = parseResponse(responseBody, trace);
             log.info("[llm] 请求完成: 耗时={}ms, finishReason={}, usage={}",
-                    elapsedMillis, response.finishReason(), response.usage());
+                    elapsedMillis, reply.finishReason(), reply.promptTokens());
             log.info("[llm] 响应体: {}", responseBody);
-            log.debug("[llm] 回复内容: {}", response.message().content());
-            return response;
+            log.debug("[llm] 回复内容: {}", reply.content());
+            return reply;
         } catch (IOException e) {
             log.error("[llm] 请求失败(网络/IO), 耗时={}ms, url={}", System.currentTimeMillis() - startMillis, url, e);
             throw new IllegalStateException("调用 LLM 失败(网络/IO): " + url, e);
@@ -145,7 +146,7 @@ public class OpenAiCompatChatClient implements ChatClient {
                 .build();
     }
 
-    private String buildRequestBodyJson(ChatRequest request) {
+    private String buildRequestBodyJson(LlmRequest request) {
         try {
             return json.writeValueAsString(buildRequestBody(request));
         } catch (IOException e) { // 对纯节点序列化实际不会抛，仅为编译签名兜底
@@ -157,7 +158,7 @@ public class OpenAiCompatChatClient implements ChatClient {
      * 按 OpenAI 兼容协议组装请求体 JSON。
      * 原则：值为 null 的字段一律不写——让上游用默认值，而不是我们猜默认值。
      */
-    private ObjectNode buildRequestBody(ChatRequest request) {
+    private ObjectNode buildRequestBody(LlmRequest request) {
         ObjectNode root = json.createObjectNode();
         root.put(FIELD_MODEL, request.model());
 
@@ -231,7 +232,7 @@ public class OpenAiCompatChatClient implements ChatClient {
 
     // ---------- 响应解析 ----------
 
-    private ChatResponse parseResponse(String body, LlmCallTrace trace) {
+    private LlmReply parseResponse(String body, LlmCallTrace trace) {
         JsonNode root;
         try {
             root = json.readTree(body);
@@ -249,28 +250,31 @@ public class OpenAiCompatChatClient implements ChatClient {
         JsonNode contentNode = messageNode.path(FIELD_CONTENT);
         String content = contentNode.isMissingNode() || contentNode.isNull() ? null : contentNode.asText("");
 
-        ChatMessage message = new ChatMessage(
-                ChatMessage.Role.fromWire(messageNode.path(FIELD_ROLE).asText(ChatMessage.Role.ASSISTANT.wire())),
-                content,
-                parseToolCalls(messageNode),
-                null);
+        // 返回两类：有点单 → ToolCallRequest；没点单 → TextAnswer（思考过程跟正文走）
+        java.util.List<ToolCall> calls = parseToolCalls(messageNode);
+        LlmResponse response = calls == null
+                ? new LlmResponse.TextAnswer(content, extractReasoning(messageNode))
+                : new LlmResponse.ToolCallRequest(calls);
 
         JsonNode usageNode = root.path(FIELD_USAGE);
-        ChatResponse.TokenUsage usage = usageNode.isMissingNode() ? null : new ChatResponse.TokenUsage(
-                usageNode.path(FIELD_PROMPT_TOKENS).asInt(-1),
-                usageNode.path(FIELD_COMPLETION_TOKENS).asInt(-1),
-                usageNode.path(FIELD_TOTAL_TOKENS).asInt(-1),
-                extractReasoningTokens(usageNode));
+        Integer promptTokens = usageNode.isMissingNode() ? null : intOrNull(usageNode.path(FIELD_PROMPT_TOKENS));
+        Integer completionTokens = usageNode.isMissingNode() ? null : intOrNull(usageNode.path(FIELD_COMPLETION_TOKENS));
+        Integer totalTokens = usageNode.isMissingNode() ? null : intOrNull(usageNode.path(FIELD_TOTAL_TOKENS));
+        Integer reasoningTokens = usageNode.isMissingNode() ? null : extractReasoningTokens(usageNode);
 
         String finishReason = firstChoice.path(FIELD_FINISH_REASON).isMissingNode()
                 ? null
                 : firstChoice.path(FIELD_FINISH_REASON).asText(null);
 
-        String reasoningContent = extractReasoning(messageNode);
-
         String servedModel = root.path(FIELD_MODEL).asText(null);
 
-        return new ChatResponse(message, usage, finishReason, choicesNode.size(), reasoningContent, servedModel, trace);
+        return new LlmReply(response, finishReason, choicesNode.size(), servedModel,
+                promptTokens, completionTokens, totalTokens, reasoningTokens, trace);
+    }
+
+    /** token 数 → Integer；字段缺失/负值（厂商未提供）返回 null，不能当成 0。 */
+    private static Integer intOrNull(JsonNode node) {
+        return node.isMissingNode() || node.isNull() || node.asInt(-1) < 0 ? null : node.asInt();
     }
 
     /** 解析模型的工具点单列表；无 tool_calls 时返回 null（与字段缺失区分开的是 isEmpty 判断，调用方自己处理）。 */

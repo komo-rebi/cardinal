@@ -1,6 +1,6 @@
 package com.study.agent.chat.adapter.persistence;
 
-import com.study.agent.chat.domain.model.User;
+import com.study.agent.chat.domain.model.valueobj.User;
 import com.study.agent.chat.domain.port.UserRepository;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;

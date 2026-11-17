@@ -32,7 +32,7 @@ public record LlmProperties(
         return p;
     }
 
-    /** 候选模型清单（去空白、去空项、去重）。 */
+    /** 候选模型清单（去空白、去空项、去重）。多渠道后仅用于启动 seed 默认渠道。 */
     public java.util.List<String> modelCandidates() {
         if (models == null || models.isBlank()) {
             return java.util.List.of();
@@ -42,11 +42,5 @@ public record LlmProperties(
                 .filter(s -> !s.isEmpty())
                 .distinct()
                 .toList();
-    }
-
-    /** 当前部署的 LLM 通道（LlmChannel 聚合）：协议+endpoint+模型清单一体化，供领域层校验"模型属于通道"不变量。 */
-    public com.study.agent.chat.domain.model.LlmChannel channel() {
-        return new com.study.agent.chat.domain.model.LlmChannel(
-                protocolOrDefault() + ":" + baseUrl, baseUrl, modelCandidates());
     }
 }

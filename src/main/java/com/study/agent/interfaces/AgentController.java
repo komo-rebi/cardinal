@@ -17,7 +17,7 @@ import java.util.Map;
 /**
  * agent 管理 HTTP 入口：列表 / 创建 / 编辑 / 删除。
  *
- * 契约：只有 name 与 systemPrompt 两个必填字段（与前端 Agent 管理弹窗表单一一对应）。
+ * 契约：name 与 systemPrompt 必填；toolIds（工具白名单）可选，空/缺省 = 全部放行。
  * 删除保护：内置 default、仍被会话引用的 agent → 409（错误原因在 error 字段）。
  */
 @RestController
@@ -29,7 +29,7 @@ public class AgentController {
         this.agents = agents;
     }
 
-    public record SaveRequest(String name, String systemPrompt) {
+    public record SaveRequest(String name, String systemPrompt, List<String> toolIds) {
     }
 
     @GetMapping("/api/agents")
@@ -43,7 +43,7 @@ public class AgentController {
         if (error != null) {
             return ResponseEntity.badRequest().body(Map.of("error", error));
         }
-        String id = agents.create(request.name(), request.systemPrompt());
+        String id = agents.create(request.name(), request.systemPrompt(), request.toolIds());
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id));
     }
 
@@ -53,7 +53,7 @@ public class AgentController {
         if (error != null) {
             return ResponseEntity.badRequest().body(Map.of("error", error));
         }
-        return agents.update(id, request.name(), request.systemPrompt())
+        return agents.update(id, request.name(), request.systemPrompt(), request.toolIds())
                 ? ResponseEntity.ok(Map.of("updated", true, "id", id))
                 : ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "agent 不存在: " + id));
     }

@@ -234,6 +234,11 @@ export const ToolPanel = {
 };
 
 // ---------------- 模型与参数 ----------------
+/** 渠道表单空模板（编辑时被 editChannel 覆盖）。 */
+function emptyChannelForm() {
+  return { id: null, name: '', baseUrl: '', protocol: 'openai', models: '', apiKey: '', timeoutSeconds: '120' };
+}
+
 export const SettingsPanel = {
   template: `
     <div class="page">
@@ -242,15 +247,49 @@ export const SettingsPanel = {
         <p>留空 = 该字段不发送（由上游取默认值）。参数保存在浏览器 localStorage，仅本机生效。</p>
       </div>
       <div class="page-section">
+        <h2>LLM 渠道（多模型配置）</h2>
+        <p class="dim" style="margin-top:-6px;margin-bottom:12px">端点 + 协议 + key + 模型清单一体管理；key 只存服务端，列表仅显示打码。发送框下拉选「渠道·模型」即可切换，每次请求级生效。</p>
+        <div class="ch-list">
+          <div v-for="c in state.channels" :key="c.id" class="ch-row">
+            <div class="ch-top">
+              <span class="ch-name">{{ c.defaultChannel ? '★ ' : '' }}{{ c.name }}</span>
+              <span class="ch-sub dim">{{ c.baseUrl }} · {{ c.models.join(', ') }}</span>
+              <span class="ch-ops">
+                <n-button size="tiny" @click="editChannel(c)">编辑</n-button>
+                <n-button size="tiny" @click="setDefaultChannel(c)" :disabled="c.defaultChannel">设默认</n-button>
+                <n-button size="tiny" type="error" ghost @click="delChannel(c)" :disabled="c.defaultChannel">删除</n-button>
+              </span>
+            </div>
+          </div>
+        </div>
+        <n-form label-placement="top" size="small" :show-feedback="false" style="margin-top:14px">
+          <div class="grid">
+            <n-form-item label="渠道名"><n-input v-model:value="chForm.name" placeholder="如 my-glm-5.3-flash" /></n-form-item>
+            <n-form-item label="协议">
+              <n-select v-model:value="chForm.protocol" :options="[{label:'openai 兼容',value:'openai'},{label:'anthropic',value:'anthropic'}]" />
+            </n-form-item>
+          </div>
+          <n-form-item label="端点 base-url"><n-input v-model:value="chForm.baseUrl" placeholder="如 https://open.bigmodel.cn/api/coding/paas/v4" /></n-form-item>
+          <n-form-item label="模型清单（逗号分隔，第一个为默认）"><n-input v-model:value="chForm.models" placeholder="如 glm-5.3-flash, glm-4.6" /></n-form-item>
+          <div class="grid">
+            <n-form-item :label="chForm.id ? 'API key（留空 = 保持原值）' : 'API key'">
+              <n-input v-model:value="chForm.apiKey" type="password" show-password-on="click" placeholder="sk-..." />
+            </n-form-item>
+            <n-form-item label="超时秒数"><n-input v-model:value="chForm.timeoutSeconds" type="number" /></n-form-item>
+          </div>
+        </n-form>
+        <div class="p-actions">
+          <n-button v-if="chForm.id" @click="resetChannelForm">取消编辑</n-button>
+          <n-button type="primary" @click="saveChannel">{{ chForm.id ? '保存修改' : '新增渠道' }}</n-button>
+        </div>
+      </div>
+      <div class="page-section">
         <n-form label-placement="top" size="small" :show-feedback="false">
           <n-form-item label="新会话 Agent（只决定新对话用哪个）">
             <n-select v-model:value="state.newAgentId" :options="agentOptions" />
           </n-form-item>
-          <n-form-item label="system（人设提示词，仅作会话级覆盖：留空=用 Agent 模板）">
-            <n-input v-model:value="form.system" type="textarea" :rows="3" placeholder="留空=用所选 Agent 的模板" />
-          </n-form-item>
-          <n-form-item label="model（留空=服务端配置）">
-            <n-input v-model:value="form.model" placeholder="如 glm-5.3-flash" />
+          <n-form-item label="model（显式覆盖：留空=用发送框下拉的渠道·模型）">
+            <n-input v-model:value="form.model" placeholder="留空 = 用发送框下拉的选择" />
           </n-form-item>
           <div class="grid">
             <n-form-item label="temperature 0~2"><n-input v-model:value="form.temperature" type="number" placeholder="默认 1" /></n-form-item>
@@ -272,7 +311,8 @@ export const SettingsPanel = {
   `,
   setup() {
     const form = ref({});
-    return { state, form, PARAM_ID_LIST };
+    const chForm = ref(emptyChannelForm());
+    return { state, form, chForm, PARAM_ID_LIST };
   },
   computed: {
     agentOptions() {
@@ -281,8 +321,63 @@ export const SettingsPanel = {
   },
   mounted() {
     this.sync();
+    loadChannels();
   },
   methods: {
+    /** 渠道表单：预填编辑对象（key 不回填，留空 = 保持原值）。 */
+    editChannel(c) {
+      this.chForm = {
+        id: c.id, name: c.name, baseUrl: c.baseUrl, protocol: c.protocol,
+        models: c.models.join(', '), apiKey: '', timeoutSeconds: String(c.timeoutSeconds),
+      };
+    },
+    resetChannelForm() {
+      this.chForm = emptyChannelForm();
+    },
+    async saveChannel() {
+      const f = this.chForm;
+      const body = {
+        name: (f.name || '').trim(), baseUrl: (f.baseUrl || '').trim(), protocol: f.protocol,
+        apiKey: (f.apiKey || '').trim(), models: (f.models || ''),
+        timeoutSeconds: Number(f.timeoutSeconds) || 120,
+      };
+      if (!body.name || !body.baseUrl || !body.models) {
+        notify('渠道名 / 端点 / 模型清单不能为空', 'error');
+        return;
+      }
+      try {
+        if (f.id) {
+          await api.updateChannel(f.id, body);
+          notify('渠道已更新', 'ok');
+        } else {
+          await api.createChannel(body);
+          notify('渠道已新增', 'ok');
+        }
+        this.resetChannelForm();
+        await loadChannels();
+      } catch (err) {
+        notify('保存失败：' + err.message, 'error');
+      }
+    },
+    async setDefaultChannel(c) {
+      try {
+        await api.setDefaultChannel(c.id);
+        await loadChannels();
+        notify('已设为默认渠道：' + c.name, 'ok');
+      } catch (err) {
+        notify('设置失败：' + err.message, 'error');
+      }
+    },
+    async delChannel(c) {
+      if (!confirm('删除渠道「' + c.name + '」？')) return;
+      try {
+        await api.deleteChannel(c.id);
+        await loadChannels();
+        notify('已删除：' + c.name, 'ok');
+      } catch (err) {
+        notify('删除失败：' + err.message, 'error');
+      }
+    },
     sync() {
       const f = {};
       PARAM_ID_LIST.forEach((n) => { f[n] = String(state.config[n] ?? ''); });

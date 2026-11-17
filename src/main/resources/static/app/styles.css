@@ -125,11 +125,6 @@ body {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .sid-chip:hover { color: var(--pri); border-color: var(--pri); }
-.model-pick {
-  display: flex; align-items: center; gap: 2px; padding: 0 4px 0 8px;
-  border: 1px solid var(--bd); border-radius: 999px; background: #fff;
-}
-.model-pick .ico { font-size: 13px; }
 
 /* ---------------- 视图 Tab（手写：naive-ui 的 n-tab-pane 的 tab prop 不渲染） ---------------- */
 .view-tabs {
@@ -254,6 +249,9 @@ body {
 }
 .agent-pick .ico { font-size: 13px; }
 
+/* 渠道·模型选择器：限宽防长模型名（qwen3-coder-30b-...）撑爆底栏；naive select 选中项自带省略号 */
+.agent-pick { max-width: 250px; }
+
 /* ---------------- 管理页（整页切换：页头 + 卡片网格 + 表单区） ---------------- */
 .content-page { background: var(--bg); }
 .page { max-width: 960px; margin: 0 auto; padding: 28px 28px 60px; }
@@ -280,6 +278,15 @@ body {
 .p-empty { text-align: center; color: var(--dim); font-size: 12.5px; padding: 18px; }
 .p-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
+/* 设置页 · LLM 渠道列表：两行式（名称+操作 / 端点·模型细节），限高滚动防 11+ 行把表单顶出屏 */
+.ch-list { max-height: 300px; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+.ch-row { padding: 8px 2px; border-bottom: 1px solid var(--bd-soft); }
+.ch-row:last-child { border-bottom: none; }
+.ch-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ch-name { font-weight: 600; font-size: 13.5px; flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-sub { font-size: 11.5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-ops { display: flex; gap: 5px; flex-shrink: 0; }
+
 /* 表单（naive NForm 负责控件，这里只管栅格） */
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
 .grid .n-form-item { min-width: 0; }
@@ -291,10 +298,6 @@ body {
   font-size: 11px; color: #52525b; background: var(--bg-alt); border: 1px solid var(--bd);
   border-radius: 6px; padding: 1px 8px; white-space: nowrap;
 }
-.tl-chip.sys { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
-.tl-chip.sys.changed { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
-.tl-chip.sys.custom { background: var(--pri-soft); border-color: #c7d2fe; color: var(--pri); }
-.tl-chip.bad { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
 .trace-list { position: relative; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
 .trace-list::before { content: ""; position: absolute; left: 5px; top: 10px; bottom: 10px; width: 2px; background: var(--bd); border-radius: 1px; }
 .trace-line, .trace-call {
@@ -315,18 +318,11 @@ body {
 .trace-call[open] summary::before { content: "▾"; }
 .trace-call .sum { flex: 1; min-width: 100px; }
 .call-body { flex: 1 1 100%; padding: 8px 2px 2px; display: flex; flex-direction: column; gap: 10px; }
-.raw-block { border-top: 1px dashed var(--bd); padding-top: 8px; }
-.raw-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #3f3f46; margin-bottom: 4px; }
-.raw-block pre, .call-body pre {
+.call-body pre {
   margin: 0; padding: 10px 12px; max-height: 340px; overflow: auto; border: 1px solid var(--bd); border-radius: 8px;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; line-height: 1.65;
   color: #1f2937; white-space: pre-wrap; word-break: break-all; background: #fff;
 }
-.copy-btn {
-  margin-left: auto; border: 1px solid var(--bd); background: #fff; border-radius: 6px;
-  font-size: 11px; color: var(--muted); cursor: pointer; padding: 2px 8px; font-family: inherit;
-}
-.copy-btn:hover { color: var(--pri); border-color: var(--pri); }
 .role-badge {
   display: inline-block; font-size: 10.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace; flex-shrink: 0;
@@ -376,15 +372,11 @@ body {
   .app-shell:not(.sb-closed) .sb-scrim { display: block; }
 }
 
-/* ---- 执行时间线（3-2 可观测性）：存储标注徽章 ---- */
-.tl-chip.storage.db { background: #dafbe1; color: #1a7f37; }
-.tl-chip.storage.log { background: #fff1c9; color: #9a6a00; }
-.tl-chip.storage.memory { background: #eaeef2; color: #6b7280; }
-.tl-entry summary { cursor: pointer; }
+/* ---- 执行时间线：节点序表里的折叠步臻（见 trace.js） ---- */
 
 /* ---- Lucide 图标系统（全站统一 SVG 细线条图标，替换 emoji） ---- */
 .luc-icon { display: inline-block; vertical-align: -0.17em; flex-shrink: 0; }
-.sb-link .ico .luc-icon, .model-pick .ico .luc-icon { vertical-align: -0.2em; }
+.sb-link .ico .luc-icon { vertical-align: -0.2em; }
 .es-logo .luc-icon { vertical-align: 0; }
 .sess-act .luc-icon { vertical-align: -0.15em; }
 .tool-ico .luc-icon { vertical-align: -0.15em; color: var(--pri); }
@@ -392,57 +384,63 @@ body {
 .role-badge.call .luc-icon { vertical-align: -0.15em; }
 
 /* 存储状态圆点（替代 🟢🟡⚪ emoji）：颜色由 .tl-chip.storage.{db,log,memory} 决定 */
-.st-dot {
-  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-  background: currentColor; margin-right: 5px; vertical-align: 0.5px;
-}
 
-/* ================= 调用链三层增强（L1 树形 / L2 时序 / L3 投影高亮） ================= */
+/* ================= 调用链（pi 风格重写）：顺序节点 + 折叠执行细节 ================= */
 
-/* ---- L1：树形连接线 + 节点标记 ---- */
-/* 子节点左侧 L 形连接枝：竖线（从节点上沿延伸到下沿中线）+ summary 内水平短线（::after） */
-.tl-entry { position: relative; }
-.tl-entry.tl-child::before {
-  content: ""; position: absolute; left: -10px; top: -3px; bottom: calc(100% - 14px);
-  width: 2px; border-left: 2px solid var(--bd); border-bottom: 2px solid var(--bd);
-  border-bottom-left-radius: 6px;
-}
-.tl-entry.tl-child > summary::after {
-  content: ""; display: inline-block; width: 8px; height: 2px; background: var(--bd);
-  margin-right: 4px; vertical-align: 0.15em;
-}
 /* 节点圆点：按 phase 着色（user=蓝 / llm=紫 / tool=橙 / saved=绿） */
 .tl-node {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
+  width: 18px; height: 18px; border-radius: 50%; flex-shrink: 0;
   color: #fff; margin-right: 6px;
 }
 .tl-node .luc-icon { stroke: currentColor; }
-.ph-user_in .tl-node { background: #2f6feb; }
-.ph-llm_call .tl-node { background: #7c5cff; }
-.ph-tool_exec .tl-node { background: #d97a06; }
-.ph-assistant_saved .tl-node { background: #1a7f37; }
+.tl-node.ph-user_in { background: #2f6feb; }
+.tl-node.ph-llm_call { background: #7c5cff; }
+.tl-node.ph-tool_exec { background: #d97a06; }
+.tl-node.ph-assistant_saved { background: #1a7f37; }
 
-/* ---- L2：耗时 + 状态 ---- */
-.tl-chip.delta { background: #f0f4ff; border-color: #dbe4ff; color: #3b5bdb; font-family: ui-monospace, Consolas, monospace; }
+/* 弹窗内模型调用步骤的请求/应答 tab */
+.llm-tabs {
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px 0;
+}
+.llm-tab {
+  border: 1px solid var(--bd); background: var(--bg-alt); color: var(--dim);
+  border-radius: 6px; padding: 2px 12px; font-size: 11.5px; cursor: pointer;
+}
+.llm-tab.on { background: var(--pri-soft); border-color: var(--pri); color: var(--pri); font-weight: 600; }
+.llm-tab.copy { margin-left: auto; }
+
+/* 行尾「本轮完成 X 步骤」入口 + 弹窗内容容器 */
+.tool-name-inline {
+  flex-shrink: 0; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
+  font-weight: 600; color: var(--amber); background: var(--amber-bg); border: 1px solid var(--amber-bd);
+  border-radius: 5px; padding: 0 7px;
+}
+.turn-link {
+  flex-shrink: 0; border: 1px solid var(--bd); background: var(--bg-alt); border-radius: 999px;
+  font-size: 11px; color: var(--muted); cursor: pointer; padding: 1px 9px; font-family: inherit;
+  line-height: 1.5;
+}
+.turn-link:hover { color: var(--pri); border-color: var(--pri); }
+.call-body { display: flex; flex-direction: column; gap: 8px; }
+
+/* 单轮内的执行步臻：再次折叠，点开看协议原文 */
+.raw-step { background: #fff; border: 1px solid var(--bd); border-radius: 8px; }
+.raw-step > summary {
+  cursor: pointer; list-style: none; user-select: none;
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px;
+}
+.raw-step > summary::-webkit-details-marker { display: none; }
+.raw-step > summary::before { content: "▸"; color: var(--dim); font-size: 10px; }
+.raw-step[open] > summary::before { content: "▾"; }
+.step-title { flex: 1; min-width: 0; color: #3f3f46; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.raw-step > pre {
+  margin: 0; padding: 10px 12px; max-height: 340px; overflow: auto;
+  border-top: 1px dashed var(--bd); border-radius: 0 0 8px 8px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; line-height: 1.65;
+  color: #1f2937; white-space: pre-wrap; word-break: break-all; background: #fff;
+}
+
+/* 步臻状态徽章（成功/失败） */
 .tl-chip.status.ok { background: #dafbe1; border-color: #b3ecbe; color: #1a7f37; }
 .tl-chip.status.fail { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
-.result-ok > .raw-head { color: #1a7f37; }
-.result-fail > .raw-head { color: #b91c1c; }
-.result-fail > pre { border-left: 3px solid #f1a3a3; }
-.tool-pair { display: flex; flex-direction: column; gap: 8px; }
-.tl-toggle-btn {
-  font-size: 11px; color: #52525b; background: var(--bg-alt); border: 1px solid var(--bd);
-  border-radius: 6px; padding: 1px 9px; cursor: pointer; margin-left: auto;
-}
-.tl-toggle-btn:hover { color: var(--pri); border-color: var(--pri); }
-
-/* ---- L3：投影高亮（"模型看到了什么"） ---- */
-.tl-chip.proj-stat { background: var(--pri-soft); border-color: #c7d2fe; color: var(--pri); font-weight: 600; }
-.tl-chip.proj.in { background: var(--pri-soft); border-color: #c7d2fe; color: var(--pri); font-weight: 600; }
-.tl-chip.proj.out { background: transparent; border-color: var(--bd); color: var(--dim); }
-.trace-line.proj-hit {
-  border-left: 3px solid var(--pri);
-  background: linear-gradient(90deg, var(--pri-soft), transparent 70%);
-  padding-left: 8px; border-radius: 0 8px 8px 0;
-}

@@ -17,7 +17,7 @@ const CFG_KEY = 'study-pi.params';
 const UI_KEY = 'study-pi.ui';
 const AGENT_KEY = 'study-pi.agentId';
 
-const PARAM_IDS = ['model', 'system', 'temperature', 'top_p', 'max_tokens', 'n', 'presence_penalty', 'frequency_penalty', 'seed', 'stop'];
+const PARAM_IDS = ['model', 'temperature', 'top_p', 'max_tokens', 'n', 'presence_penalty', 'frequency_penalty', 'seed', 'stop'];
 const NUMERIC = new Set(['temperature', 'top_p', 'max_tokens', 'n', 'presence_penalty', 'frequency_penalty', 'seed']);
 
 export const state = reactive({
@@ -43,6 +43,9 @@ export const state = reactive({
   agents: [],
   tools: [],
   newAgentId: 'default', // 新会话默认 agent
+  channels: [], // LLM 渠道清单（/api/channels，含默认标记）
+  selectedChannelId: '', // composer 渠道下拉选择；空 = 默认渠道
+  selectedModel: '', // composer 模型下拉选择；空 = 渠道默认模型
 
   // 瞬时提示（右下角 toast）
   toast: null,
@@ -99,6 +102,10 @@ export function collectParams() {
     }
     payload[name] = raw;
   });
+  // 渠道/模型：composer 下拉的选择（每次请求级生效，非会话绑定）。
+  // model 优先级：SettingsPanel 的显式覆盖 > composer 下拉 > 服务端渠道默认
+  if (state.selectedChannelId) payload.channelId = state.selectedChannelId;
+  if (!payload.model && state.selectedModel) payload.model = state.selectedModel;
   return payload;
 }
 
@@ -154,6 +161,21 @@ export async function loadTools() {
     return false;
   }
 }
+
+export async function loadChannels() {
+  try {
+    state.channels = await api.channels();
+    // 选中的渠道被删后自动回落到默认
+    if (state.selectedChannelId && !state.channels.some((c) => c.id === state.selectedChannelId)) {
+      state.selectedChannelId = '';
+      state.selectedModel = '';
+    }
+    return true;
+  } catch (err) {
+    notify('渠道列表加载失败：' + err.message, 'error');
+    return false;
+  }
+}
 // ---------- 会话 ----------
 export async function openSession(id) {
   try {
@@ -180,6 +202,9 @@ export async function openSession(id) {
       // user 行 params 是对象（参数快照），用 Array.isArray 防串
       toolExecutions: Array.isArray(m.params) ? m.params : (m.params && m.params.toolExecutions) || undefined,
       timeline: Array.isArray(m.params) ? undefined : (m.params && m.params.timeline) || undefined,
+      // tool 行：工具名（params.toolName），调用链节点行徽章后展示
+      toolName: (m.params && m.params.toolName) || undefined,
+      params: m.params, // 下一个 map 的存根合成要用（历史上丢了这行，🔧 调用工具文案从未生效过）
     })).map((m) => {
       // 工具轮中间态入库后，会话里会出现“存根行”（assistant 空 content + params.toolCalls）：
       // 展示层合成一行紧凑文案，避免空气泡（原始 toolCalls 数据保留在 params 里不动）
@@ -223,20 +248,102 @@ export async function restoreSession(id) {
   }
 }
 
-/** 会话内切换 agent：成功则在消息流里插一条 event 留痕（system 为什么变，时间线上要有因果）。 */
-export async function switchAgent(agentId) {
+/** 选择新会话要绑定的 agent（会话创建时定型；已开始的会话不可切换，要换人设就开新会话）。 */
+export function switchAgent(agentId) {
   if (!state.currentSessionId) {
     state.newAgentId = agentId;
-    return;
   }
-  try {
-    const data = await api.switchAgent(state.currentSessionId, agentId);
-    state.currentAgentId = data.agentId;
-    if (data.event) {
-      state.messages.push({ role: 'event', content: data.event, createdAt: nowTime() });
+}
+
+// ---------- 对话轮次组装（气泡按真实时间序连贯输出） ----------
+/**
+ * 把扁平消息行组装成对话轮次：每轮 = user 提问 + 段序列 + 最终回答。
+ *
+ * 【为什么要组装】多工具轮在会话树上是一串节点（点单存根行 → 工具结果行 → … → 最终回答行），
+ * 直接逐行渲染会割裂（存根行/灰字回填各是一行）。用户期望的叙事顺序是：
+ *   思考 → 工具调用1 → 结果 → 工具调用2 → 结果 → 思考 → 最终回答
+ * 段模型（kind）：'action' = 一次工具行动（该跳思考 + 点单 + 结果）；最终行单独挂 turn.final。
+ *
+ * 【重复防护】回放时轮内已有存根/tool 行（action 段），最终行的 toolExecutions（展示附件）
+ * 不再拆段；实时流没有中间态行，才从最终行的 toolExecutions 拆——两世界不重不漏。
+ */
+export function turnsOf(messages) {
+  const turns = [];
+  let cur = null;
+  for (const m of messages) {
+    if (m.role === 'user') {
+      cur = { user: m, segments: [], final: null };
+      turns.push(cur);
+      continue;
     }
-  } catch (err) {
-    notify('切换失败：' + err.message, 'error');
+    if (!cur || m.role === 'event') continue; // 事件留痕不进气泡流
+    if (m.role === 'tool') {
+      // 工具结果行：按 toolCallId 配对到存根段内对应的那次点单；无 id 时填第一个空缺位
+      const last = cur.segments[cur.segments.length - 1];
+      if (last && last.kind === 'action') {
+        const tid = m.params && m.params.toolCallId;
+        let it = tid != null ? last.items.find((x) => x.callId === tid) : null;
+        if (!it) it = last.items.find((x) => x.result == null) || last.items[0];
+        if (it) {
+          it.result = m.content;
+          it.toolName = it.toolName || m.toolName;
+        }
+      }
+      continue;
+    }
+    // assistant 行：点单存根行 → action 段（一跳可并行点多工具，每工具一个 item）；否则是最终行
+    const isStub = (!m.content && m.params && m.params.toolCalls) || (m.content || '').startsWith('🔧 调用工具');
+    if (isStub) {
+      cur.segments.push({
+        kind: 'action',
+        reasoning: m.reasoningContent,
+        items: ((m.params && m.params.toolCalls) || []).map((c) => ({
+          callId: c.id,
+          name: c.name,
+          argsJson: c.argumentsJson,
+          result: null,
+        })),
+      });
+      continue;
+    }
+    const hasAction = cur.segments.some((s) => s.kind === 'action');
+    if (!hasAction && m.toolExecutions && m.toolExecutions.length) {
+      // 实时流：工具配对只在最终行上，拆成 action 段插在正文前（每工具一段，贴近发生序）
+      m.toolExecutions.forEach((t) => cur.segments.push({
+        kind: 'action',
+        items: [{ callId: null, name: t.toolName, argsJson: t.argumentsJson, result: t.result }],
+      }));
+    }
+    cur.final = m;
+    // 回填中间跳的思考：点单存根行入库时不带 reasoning_content（只有最终行存了最后一跳的），
+    // 各跳思考在 timeline 的 llm_call 响应原文里，按跳序对应回填（第 i 个 action 段 ← 第 i 跳）
+    try {
+      const llms = (((m.params || {}).timeline) || []).filter((x) => x.phase === 'llm_call');
+      let li = 0;
+      for (const seg of cur.segments) {
+        if (seg.kind === 'action') {
+          if (!seg.reasoning && llms[li]) seg.reasoning = extractReasoning(llms[li]);
+          li++;
+        }
+      }
+      // 最终跳思考：消息字段优先，缺了从最后一个 llm_call 兑底
+      if (!((m.reasoningContent || '').trim()) && llms.length > li - 1 && li > 0) {
+        cur.finalReasoning = extractReasoning(llms[li - 1]) || undefined;
+      }
+    } catch { /* timeline 形态异常不影响主流程 */ }
+  }
+  return turns;
+}
+
+/** 从 timeline 的 llm_call 条目提取该跳的思考（detail→responseBody 双层 JSON 嵌套）。 */
+function extractReasoning(entry) {
+  try {
+    const det = typeof entry.detail === 'string' ? JSON.parse(entry.detail) : entry.detail;
+    const rb = typeof det.responseBody === 'string' ? JSON.parse(det.responseBody) : det.responseBody;
+    const rc = rb && rb.choices && rb.choices[0] && rb.choices[0].message && rb.choices[0].message.reasoning_content;
+    return typeof rc === 'string' && rc.trim() ? rc : null;
+  } catch {
+    return null;
   }
 }
 

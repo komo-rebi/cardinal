@@ -4,13 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.study.agent.chat.domain.model.ChatMessage;
-import com.study.agent.chat.domain.model.ChatRequest;
-import com.study.agent.chat.domain.model.ChatResponse;
-import com.study.agent.chat.domain.model.LlmCallTrace;
-import com.study.agent.chat.domain.model.LlmEndpoint;
-import com.study.agent.chat.domain.model.ToolCall;
-import com.study.agent.chat.domain.model.ToolDefinition;
+import com.study.agent.chat.domain.model.valueobj.ChatMessage;
+import com.study.agent.chat.domain.model.valueobj.LlmCallTrace;
+import com.study.agent.chat.domain.model.valueobj.LlmEndpoint;
+import com.study.agent.chat.domain.model.valueobj.LlmReply;
+import com.study.agent.chat.domain.model.valueobj.LlmRequest;
+import com.study.agent.chat.domain.model.valueobj.LlmResponse;
+import com.study.agent.chat.domain.model.valueobj.ToolCall;
+import com.study.agent.chat.domain.model.entity.ToolDefinition;
 import com.study.agent.chat.domain.port.ChatClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,7 +29,7 @@ import java.util.List;
  * ChatClient 第二实现：Anthropic Messages 协议（Claude / 各家 anthropic 兼容端点）。
  *
  * 【为什么手写第二个协议实现】这是防腐层（ACL）的实证课：Anthropic 与 OpenAI 兼容协议
- * 的差异全部关在本类，领域层（ChatRequest/ChatResponse/ChatMessage）零改动——
+ * 的差异全部关在本类，领域层（LlmRequest/LlmReply/ChatMessage）零改动——
  * 协议中立正是当初把它们建成领域值对象的回报。两个实现并存也证明 Port/Adapter 的价值：
  * 换协议 = 装配根换一个 Bean，业务代码一行不动。
  *
@@ -101,7 +102,7 @@ public class AnthropicChatClient implements ChatClient {
     }
 
     @Override
-    public ChatResponse complete(ChatRequest request) {
+    public LlmReply complete(LlmRequest request) {
         String requestBody = buildRequestBodyJson(request);
         String url = endpoint.baseUrl() + PATH_MESSAGES;
         log.info("[llm:anthropic] 请求开始: model={}, messages={}条, temperature={}, topP={}, maxTokens={}",
@@ -124,10 +125,10 @@ public class AnthropicChatClient implements ChatClient {
             }
 
             LlmCallTrace trace = new LlmCallTrace(url, requestBody, responseBody, status, elapsedMillis);
-            ChatResponse response = parseResponse(responseBody, trace);
+            LlmReply reply = parseResponse(responseBody, trace);
             log.info("[llm:anthropic] 请求完成: 耗时={}ms, finishReason={}, usage={}",
-                    elapsedMillis, response.finishReason(), response.usage());
-            return response;
+                    elapsedMillis, reply.finishReason(), reply.promptTokens());
+            return reply;
         } catch (IOException e) {
             log.error("[llm:anthropic] 请求失败(网络/IO), 耗时={}ms, url={}", System.currentTimeMillis() - startMillis, url, e);
             throw new IllegalStateException("调用 LLM 失败(网络/IO): " + url, e);
@@ -151,7 +152,7 @@ public class AnthropicChatClient implements ChatClient {
                 .build();
     }
 
-    private String buildRequestBodyJson(ChatRequest request) {
+    private String buildRequestBodyJson(LlmRequest request) {
         try {
             return json.writeValueAsString(buildRequestBody(request));
         } catch (IOException e) {
@@ -163,7 +164,7 @@ public class AnthropicChatClient implements ChatClient {
      * 按 Anthropic Messages 协议组装请求体。
      * 三处结构性翻译：system 抽取 / tool_calls→tool_use blocks / role=tool→tool_result 合并进 user。
      */
-    private ObjectNode buildRequestBody(ChatRequest request) {
+    private ObjectNode buildRequestBody(LlmRequest request) {
         ObjectNode root = json.createObjectNode();
         root.put(FIELD_MODEL, request.model());
         // 协议必填：领域层 null（OpenAI 可选语义）→ 这里补默认，不让协议缺口漏到上游
@@ -290,7 +291,7 @@ public class AnthropicChatClient implements ChatClient {
 
     // ---------- 响应解析 ----------
 
-    private ChatResponse parseResponse(String body, LlmCallTrace trace) {
+    private LlmReply parseResponse(String body, LlmCallTrace trace) {
         JsonNode root;
         try {
             root = json.readTree(body);
@@ -320,21 +321,23 @@ public class AnthropicChatClient implements ChatClient {
             }
         }
 
-        ChatMessage message = new ChatMessage(
-                ChatMessage.Role.ASSISTANT, content, calls.isEmpty() ? null : calls, null);
+        // 返回两类：有点单 → ToolCallRequest；没点单 → TextAnswer（thinking block 跟正文走）
+        LlmResponse response = calls.isEmpty()
+                ? new LlmResponse.TextAnswer(content, reasoning)
+                : new LlmResponse.ToolCallRequest(calls);
 
         JsonNode usageNode = root.path(FIELD_USAGE);
-        ChatResponse.TokenUsage usage = usageNode.isMissingNode() ? null : new ChatResponse.TokenUsage(
-                usageNode.path(FIELD_INPUT_TOKENS).asInt(-1),
-                usageNode.path(FIELD_OUTPUT_TOKENS).asInt(-1),
-                usageNode.path(FIELD_INPUT_TOKENS).asInt(-1) + usageNode.path(FIELD_OUTPUT_TOKENS).asInt(-1),
-                null);
+        Integer promptTokens = usageNode.isMissingNode() ? null : usageNode.path(FIELD_INPUT_TOKENS).asInt(-1);
+        Integer outputTokens = usageNode.isMissingNode() ? null : usageNode.path(FIELD_OUTPUT_TOKENS).asInt(-1);
 
         // stop_reason → OpenAI 语义（领域/前端按 stop/tool_calls/length 理解，映射表是翻译层的职责）
         String stopReason = mapStopReason(root.path(FIELD_STOP_REASON).asText(null));
 
-        return new ChatResponse(message, usage, stopReason, 1, reasoning,
-                root.path(FIELD_MODEL).asText(null), trace);
+        return new LlmReply(response, stopReason, 1,
+                root.path(FIELD_MODEL).asText(null),
+                promptTokens, outputTokens,
+                promptTokens == null || outputTokens == null ? null : promptTokens + outputTokens,
+                null, trace);
     }
 
     /** Anthropic stop_reason → OpenAI finish_reason 语义（领域层与前端只认后者）。 */

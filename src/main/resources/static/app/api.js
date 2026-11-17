@@ -30,8 +30,6 @@ export const api = {
   session: (id) => fetch('/api/sessions/' + id).then(unwrap),
   archive: (id) => fetch('/api/sessions/' + id, { method: 'DELETE' }).then(unwrap),
   restore: (id) => fetch('/api/sessions/' + id + '/restore', { method: 'POST' }).then(unwrap),
-  switchAgent: (sessionId, agentId) =>
-    fetch('/api/sessions/' + sessionId + '/agent', json({ agentId })).then(unwrap),
   chat: (payload) => fetch('/api/chat', json(payload)).then(unwrap),
 
   // Agent
@@ -39,6 +37,13 @@ export const api = {
   createAgent: (body) => fetch('/api/agents', json(body)).then(unwrap),
   updateAgent: (id, body) => fetch('/api/agents/' + id, { ...json(body), method: 'PUT' }).then(unwrap),
   deleteAgent: (id) => fetch('/api/agents/' + id, { method: 'DELETE' }).then(unwrap),
+
+  // LLM 渠道（多模型配置：key 只存服务端，出参仅打码）
+  channels: () => fetch('/api/channels').then(unwrap),
+  createChannel: (body) => fetch('/api/channels', json(body)).then(unwrap),
+  updateChannel: (id, body) => fetch('/api/channels/' + id, { ...json(body), method: 'PUT' }).then(unwrap),
+  deleteChannel: (id) => fetch('/api/channels/' + id, { method: 'DELETE' }).then(unwrap),
+  setDefaultChannel: (id) => fetch('/api/channels/' + id + '/default', { ...json({}), method: 'PUT' }).then(unwrap),
 
   // 工具
   tools: () => fetch('/api/tools').then(unwrap),

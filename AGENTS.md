@@ -24,4 +24,4 @@ export JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.19.10-hotspot'
   - 改前端后需**重启后端**（静态资源打进 classpath，改文件不热生效）
   - Vue 模板里只能访问组件实例属性：模块 import 的函数必须从 `setup()` 返回，否则点击静默失效
 - 模型 id 与通道强绑定（智谱 coding 通道 = `glm-5.3-flash` 带点；火山 ark = `glm-5-3-flash-260828` 带横杠）：配错时上游报"The API key doesn't exist"，极具迷惑性；模型清单由后端 `/api/models` 声明，前端不硬编码
-- 事件元数据（chat_message.params_json 里的 event）目前零消费方，新增事件类型先看 ChatAppService.EVENT_TYPE_AGENT_SWITCH 注释
+- 事件元数据（chat_message.params_json 里的 event）是历史遗留：会话内切换 agent 已移除（agent 创建时定型），历史 EVENT 行由 PostgresChatSessionRepository.loadNodes 读侧链穿透，不再产出节点

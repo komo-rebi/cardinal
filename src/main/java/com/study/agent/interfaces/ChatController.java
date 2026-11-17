@@ -2,9 +2,9 @@ package com.study.agent.interfaces;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.study.agent.chat.domain.model.ChatResponse;
-import com.study.agent.chat.domain.model.LlmCallTrace;
-import com.study.agent.chat.domain.model.SessionUsage;
+import com.study.agent.chat.domain.model.valueobj.LlmCallTrace;
+import com.study.agent.chat.domain.model.valueobj.SessionUsage;
+import com.study.agent.chat.domain.model.valueobj.Usage;
 import com.study.agent.chat.application.ChatAppService;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import org.slf4j.Logger;
@@ -69,18 +69,13 @@ public class ChatController {
             String message,
             /** 可选：操作者身份。null/空 → 本机默认用户 u_local（无登录时代由调用方声明，登录引入后改为从凭据解析）。 */
             String userId,
-            /** 可选：模型 ID。null/空 → 用 application.yml 的 llm.model。换模型可现场对比能力/价格。 */
+            /** 可选：模型 ID。null/空 → 用所选渠道的默认模型（清单第一个）。 */
             String model,
+            /** 可选：LLM 渠道 id（null/空 → 默认渠道）。前端从 /api/channels 下拉选。 */
+            String channelId,
             /**
-             * 可选：人设提示词。仅在新会话（不传 sessionId）时生效——此刻定型入库
-             * （chat_session.system_prompt），之后的轮次从库读，本参数对已有会话无效。
-             * null/空 → 用绑定 agent（默认 default）的 system_prompt。
-             */
-            String system,
-            /**
-             * 可选：会话绑定的 agent id。新会话创建时绑定；续轮若与当前不同则触发切换
-             * （历史不动、留痕一条 event 消息，下一轮按新 agent 生效；相同则幂等跳过）。
-             * null/空 → 新会话用内置 default，续轮不切换。
+             * 可选：会话绑定的 agent id。仅在新会话创建时生效（绑定定型，之后不可换）。
+             * null/空 → 内置 default。
              */
             String agentId,
             /** 可选 0~2（GLM 为 0~1）：随机性。低=稳定保守，高=发散有创意。null → 上游默认（通常 1）。 */
@@ -116,6 +111,8 @@ public class ChatController {
             String systemPrompt,
             String agentId,
             String agentName,
+            /** 本次实际使用的 LLM 渠道名（多渠道展示用）。 */
+            String channelName,
             /** 本轮工具执行明细（点单原文+结果原文，气泡内可折叠展示）；空 = 未用工具。 */
             java.util.List<ToolExecView> toolExecutions,
             /** 本轮完整执行时间线（多跳 LLM 调用/工具执行/落库动作，按发生顺序；含存储标注）。 */
@@ -169,9 +166,10 @@ public class ChatController {
     }
 
     private static ChatAppService.AskOptions toOptions(AskRequest request) {
+        // request.system() 已废弃（会话级人设覆盖移除）：agent 创建时定型，人设实时读 agent 表；字段仅保留兼容旧前端
         return new ChatAppService.AskOptions(
                 request.model(),
-                request.system(),
+                request.channelId(),
                 request.agentId(),
                 request.temperature(),
                 request.topP(),
@@ -184,7 +182,7 @@ public class ChatController {
     }
 
     private static AskReply toReply(ChatAppService.AskResult result) {
-        ChatResponse.TokenUsage usage = result.usage();
+        Usage usage = result.usage();
         LlmCallTrace trace = result.trace();
         return new AskReply(
                 result.sessionId(),
@@ -202,6 +200,7 @@ public class ChatController {
                 result.systemPrompt(),
                 result.agentId(),
                 result.agentName(),
+                result.channelName(),
                 result.toolExecutions() == null ? null : result.toolExecutions().stream()
                         .map(e -> new ToolExecView(e.toolName(), e.argumentsJson(), e.result()))
                         .toList(),
@@ -210,37 +209,17 @@ public class ChatController {
                         .toList());
     }
 
-    /** 中途切换会话 agent（DSH agentPreset.select 同语义）：历史不动，下一轮按新 agent 生效，留痕一条 event 消息。 */
-    public record SwitchAgentRequest(String agentId) {
-    }
-
-    @PostMapping("/api/sessions/{id}/agent")
-    public ResponseEntity<Object> switchAgent(@PathVariable String id,
-                                              @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId,
-                                              @RequestBody SwitchAgentRequest request) {
-        if (request == null || request.agentId() == null || request.agentId().isBlank()) {
-            return ResponseEntity.badRequest().body(new ErrorMessage("agentId 不能为空"));
-        }
-        try {
-            return ResponseEntity.ok(chatService.switchAgent(id, request.agentId(), userId));
-        } catch (NoSuchElementException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage(e.getMessage()));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(new ErrorMessage(e.getMessage()));
-        }
-    }
-
     /** 会话列表（侧栏）：仅该用户的（user_id 过滤）。 */
     @GetMapping("/api/sessions")
     public List<ChatSessionRepository.SessionView> sessions(
-            @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+            @RequestParam(defaultValue = com.study.agent.chat.domain.model.valueobj.User.LOCAL_ID) String userId) {
         return chatService.listSessions(userId);
     }
 
     /** 归档会话（软删除：侧栏消失，数据保留，可恢复）。仅归属者可操作。 */
     @DeleteMapping("/api/sessions/{id}")
     public ResponseEntity<Object> archiveSession(@PathVariable String id,
-                                                 @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+                                                 @RequestParam(defaultValue = com.study.agent.chat.domain.model.valueobj.User.LOCAL_ID) String userId) {
         return chatService.archiveSession(id, userId)
                 ? ResponseEntity.ok(Map.of("archived", true, "id", id))
                 : ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
@@ -249,7 +228,7 @@ public class ChatController {
     /** 恢复归档会话（仅归属者可操作）。 */
     @PostMapping("/api/sessions/{id}/restore")
     public ResponseEntity<Object> restoreSession(@PathVariable String id,
-                                                 @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+                                                 @RequestParam(defaultValue = com.study.agent.chat.domain.model.valueobj.User.LOCAL_ID) String userId) {
         return chatService.restoreSession(id, userId)
                 ? ResponseEntity.ok(Map.of("archived", false, "id", id))
                 : ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
@@ -258,7 +237,7 @@ public class ChatController {
     /** 会话详情：头部 + 全部消息。仅归属者可见（否则 404）。字段名与 AskReply 子集对齐，前端同一套渲染逻辑复用。 */
     @GetMapping("/api/sessions/{id}")
     public ResponseEntity<Object> session(@PathVariable String id,
-                                          @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+                                          @RequestParam(defaultValue = com.study.agent.chat.domain.model.valueobj.User.LOCAL_ID) String userId) {
         ChatSessionRepository.SessionDetail detail = chatService.getSession(id, userId);
         if (detail == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));
@@ -280,7 +259,7 @@ public class ChatController {
     /** 会话用量汇总（token 账本读模型，仅归属者可见）。 */
     @GetMapping("/api/sessions/{id}/usage")
     public ResponseEntity<Object> usage(@PathVariable String id,
-                                        @RequestParam(defaultValue = com.study.agent.chat.domain.model.User.LOCAL_ID) String userId) {
+                                        @RequestParam(defaultValue = com.study.agent.chat.domain.model.valueobj.User.LOCAL_ID) String userId) {
         SessionUsage usage = chatService.sessionUsage(id, userId);
         if (usage == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorMessage("会话不存在: " + id));

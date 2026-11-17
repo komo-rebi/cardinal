@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<!-- ============================================================
+  HTML 幻灯片模板（空白骨架 · 复制本文件开新 PPT）
+  ── 用法 ────────────────────────────────────────────
+  1. 双击浏览器打开即放映；F=全屏，←/→/空格=翻页，Home/End=首尾
+  2. 加一页：复制一个 <section class="slide">，往版式类里填内容（见示例页）
+  3. 换风格：只改 :root 设计 token，全篇联动，永远别在 slide 里写新颜色
+  4. 交付前：删掉 4 个示例页，改 <title>
+  ── 文件结构：设计token → 舞台 → 版式库 → 幻灯片 → 翻页器 ──
+============================================================ -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>（改成你的标题）</title>
+<style>
+/* ===== ① 设计 token：全篇颜色唯一出处，改这里 = 整套换肤 ===== */
+:root{
+  --pri:#2f6feb;          /* 主色：眉标/强调/箭头/进度条 */
+  --pri-soft:#e8f0fe;     /* 主色浅底：表头/徽章/重点卡片 */
+  --bg:#ffffff; --bg-alt:#f6f7f9;   /* 画布底 / 卡片底 */
+  --bd:#e5e7eb;           /* 统一边框 */
+  --txt:#1f2328; --muted:#6b7280;   /* 正文 / 次要文字 */
+  --code-bg:#0d1117; --code-txt:#e6edf3;  /* 代码块（GitHub Dark） */
+}
+*{box-sizing:border-box; margin:0; padding:0;}
+html,body{height:100%; background:#111418; font-family:"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif; overflow:hidden;}
+
+/* ===== ② 舞台：任意窗口尺寸恒为 16:9，四周黑边像放映厅 ===== */
+#stage{position:fixed; inset:0; display:flex; align-items:center; justify-content:center;}
+.slide{
+  width:min(96vw, calc(96vh * 16 / 9)); aspect-ratio:16/9; max-height:96vh;
+  background:var(--bg); border-radius:18px; box-shadow:0 24px 80px rgba(0,0,0,.5);
+  padding:56px 72px; display:none; flex-direction:column; position:relative; overflow:hidden;
+}
+.slide.active{display:flex; animation:fadeIn .28s ease;}
+@keyframes fadeIn{from{opacity:0; transform:translateY(14px);} to{opacity:1; transform:none;}}
+/* 深色页（封面/结尾用）：加 class="slide dark" 即可 */
+.slide.dark{background:#10151c; color:#e8ecf1;}
+.slide.dark .sub{color:#9aa4b2;}
+.slide.dark .foot,.slide.dark .pageno{color:#4d5866;}
+
+/* ===== ③ 版式库：每页只组合这些类，不写新样式 ===== */
+.kicker{font-size:15px; font-weight:700; color:var(--pri); letter-spacing:.14em; margin-bottom:10px;}
+h1{font-size:44px; font-weight:800; line-height:1.25; margin-bottom:14px;}
+h2{font-size:32px; font-weight:750; line-height:1.3; margin-bottom:8px;}
+.sub{font-size:17px; color:var(--muted); line-height:1.7; margin-bottom:20px;}
+.body{flex:1; display:flex; flex-direction:column; min-height:0;}
+.cols{display:flex; gap:32px; flex:1; min-height:0;}   /* 双栏：<div class="cols"><div class="col">…</div><div class="col">…</div></div> */
+.col{flex:1; min-width:0;}
+.pageno{position:absolute; right:32px; bottom:22px; font-size:13px; color:#c3c8d0; font-weight:600;}
+.foot{position:absolute; left:72px; bottom:22px; font-size:12.5px; color:#c3c8d0;}
+
+/* 要点列表：b 会自动变主色 */
+ul.pts{list-style:none; font-size:18.5px; line-height:1.55;}
+ul.pts li{padding:9px 0 9px 30px; position:relative; border-bottom:1px dashed var(--bd);}
+ul.pts li:last-child{border-bottom:none;}
+ul.pts li::before{content:"▸"; position:absolute; left:6px; color:var(--pri); font-weight:800;}
+ul.pts b{color:var(--pri);}
+
+/* 代码块：高亮靠手写 span，见示例页第 2 页 */
+pre.code{
+  background:var(--code-bg); color:var(--code-txt); border-radius:12px;
+  padding:18px 22px; font-family:"Cascadia Code",Consolas,"JetBrains Mono",monospace;
+  font-size:14.5px; line-height:1.62; overflow:hidden; white-space:pre;
+}
+pre.code .cm{color:#8b949e; font-style:italic;}   /* 注释 */
+pre.code .kw{color:#ff7b72;}                      /* 关键字 */
+pre.code .st{color:#a5d6ff;}                      /* 字符串 */
+pre.code .nu{color:#79c0ff;}                      /* 数字 */
+pre.code .hl{background:rgba(47,111,235,.28); display:inline-block; width:100%; border-radius:4px;}  /* 当前行高亮 */
+.codecap{font-size:13px; color:var(--muted); margin:0 0 8px 4px; font-weight:600;}
+
+/* 表格 */
+table.tb{width:100%; border-collapse:collapse; font-size:16.5px;}
+table.tb th{background:var(--pri-soft); color:var(--pri); font-weight:700; text-align:left; padding:10px 14px; border:1px solid #d8e3fb;}
+table.tb td{padding:9px 14px; border:1px solid var(--bd); line-height:1.5;}
+
+/* 卡片组：并列概念用 */
+.cards{display:flex; gap:18px;}
+.card{flex:1; background:var(--bg-alt); border:1px solid var(--bd); border-radius:14px; padding:18px 20px;}
+.card h3{font-size:17.5px; font-weight:700; margin-bottom:6px;}
+.card p{font-size:14.5px; color:var(--muted); line-height:1.6;}
+.card.hot{background:var(--pri-soft); border-color:#bcd4fb;}   /* 重点卡片 */
+
+/* 状态徽章：✅完成 / ⏭下一步 / 规划中 */
+.bdg{display:inline-block; font-size:13px; font-weight:700; border-radius:999px; padding:3px 13px; margin-right:8px;}
+.bdg.done{background:#dafbe1; color:#1a7f37;}
+.bdg.next{background:#fff1c9; color:#bf8700;}
+.bdg.todo{background:#eaeef2; color:#6b7280;}
+.bdg.now{background:#dbeafe; color:var(--pri);}
+
+/* ===== ④ 放映 HUD：进度条 / 页码 / 按键提示 ===== */
+#hud{position:fixed; left:0; right:0; bottom:0; display:flex; align-items:center; gap:14px; padding:10px 22px; color:#6d7885; font-size:13px; z-index:9;}
+#hud kbd{background:#232a33; border:1px solid #3a434e; border-radius:5px; padding:1px 8px; font-family:Consolas,monospace; color:#aab4c0;}
+#bar{position:fixed; top:0; left:0; height:4px; background:var(--pri); z-index:9; transition:width .25s;}
+#cnt{position:fixed; top:14px; right:22px; color:#6d7885; font-size:14px; font-weight:700; z-index:9;}
+</style>
+</head>
+<body>
+<div id="bar"></div><div id="cnt"></div>
+<div id="stage">
+
+<!-- ══════ 示例页 1 · 封面（深色） ══════ -->
+<section class="slide dark active">
+  <div style="margin:auto; text-align:center; max-width:900px;">
+    <h1 style="font-size:56px;">你的大标题</h1>
+    <p class="sub" style="font-size:19px; margin-top:22px;">副标题一句话说清这份 PPT 讲什么</p>
+    <div style="margin-top:34px;">
+      <span class="bdg done">✅ 已完成的事</span><span class="bdg next">⏭ 接下来</span>
+    </div>
+  </div>
+  <div class="foot">左下角固定落款</div><div class="pageno">01</div>
+</section>
+
+<!-- ══════ 示例页 2 · 要点 + 代码（最常用的版式） ══════ -->
+<section class="slide">
+  <div class="kicker">SECTION NAME</div>
+  <h2>这页讲什么（一句话结论当标题）</h2>
+  <p class="sub">补充说明：为什么 / 背景一句带过</p>
+  <div class="body">
+    <div class="cols">
+      <div class="col">
+        <ul class="pts">
+          <li><b>要点一</b>：展开半句</li>
+          <li><b>要点二</b>：展开半句</li>
+          <li><b>要点三</b>：展开半句</li>
+        </ul>
+      </div>
+      <div class="col">
+        <p class="codecap">代码标题：<b>它说明什么</b></p>
+        <pre class="code"><span class="kw">public</span> <span class="kw">class</span> Demo {
+    <span class="cm">// 注释灰斜体</span>
+    <span class="kw">while</span> (<span class="nu">true</span>) { <span class="st">"字符串浅蓝"</span>; }  <span class="cm">← .hl 可整行高亮</span>
+}</pre>
+      </div>
+    </div>
+  </div>
+  <div class="foot">左下角固定落款</div><div class="pageno">02</div>
+</section>
+
+<!-- ══════ 示例页 3 · 卡片组（并列概念） ══════ -->
+<section class="slide">
+  <div class="kicker">SECTION NAME</div>
+  <h2>三个并列概念</h2>
+  <div class="body" style="justify-content:center;">
+    <div class="cards">
+      <div class="card"><h3>概念 A</h3><p>两行以内的解释，说了就停</p></div>
+      <div class="card hot"><h3>概念 B（重点）</h3><p>加 hot 类 = 浅蓝底重点卡</p></div>
+      <div class="card"><h3>概念 C</h3><p>两行以内的解释</p></div>
+    </div>
+  </div>
+  <div class="foot">左下角固定落款</div><div class="pageno">03</div>
+</section>
+
+<!-- ══════ 示例页 4 · 结尾（深色） ══════ -->
+<section class="slide dark">
+  <div style="margin:auto; text-align:center;">
+    <h1 style="font-size:40px;">收尾一句话</h1>
+    <p class="sub" style="margin-top:14px;">下一步预告 / 行动号召</p>
+  </div>
+  <div class="foot">左下角固定落款</div><div class="pageno">04</div>
+</section>
+
+</div>
+
+<div id="hud">
+  <span><kbd>←</kbd><kbd>→</kbd> 或 <kbd>空格</kbd> 翻页</span>
+  <span><kbd>Home</kbd>/<kbd>End</kbd> 首尾</span>
+  <span><kbd>F</kbd> 全屏</span>
+  <span>点击左右半屏也可翻页</span>
+</div>
+
+<!-- ===== ⑤ 翻页器：全部逻辑 = 改 cur 索引 + toggle class ===== -->
+<script>
+const slides=[...document.querySelectorAll('.slide')];
+let cur=0;
+const bar=document.getElementById('bar'), cnt=document.getElementById('cnt');
+function show(i){
+  cur=Math.max(0,Math.min(slides.length-1,i));
+  slides.forEach((s,k)=>s.classList.toggle('active',k===cur));
+  bar.style.width=((cur+1)/slides.length*100)+'%';
+  cnt.textContent=(cur+1)+' / '+slides.length;
+}
+document.addEventListener('keydown',e=>{
+  if(['ArrowRight','PageDown',' '].includes(e.key)){e.preventDefault();show(cur+1);}
+  else if(['ArrowLeft','PageUp'].includes(e.key)){e.preventDefault();show(cur-1);}
+  else if(e.key==='Home')show(0);
+  else if(e.key==='End')show(slides.length-1);
+  else if(e.key.toLowerCase()==='f')document.documentElement.requestFullscreen?.();
+});
+document.addEventListener('click',e=>{
+  if(e.target.closest('pre,table,a'))return;   // 代码/表格内选文字时不翻页
+  (e.clientX>innerWidth/2)?show(cur+1):show(cur-1);
+});
+show(0);
+</script>
+</body>
+</html>

@@ -16,7 +16,7 @@ const naive = window.naive;
 export const { message } = naive.createDiscreteApi(['message']);
 
 export const {
-  NAlert, NBadge, NButton, NCard, NConfigProvider, NDrawer, NDrawerContent,
+  NAlert, NBadge, NButton, NCard, NConfigProvider, NDrawer, NDrawerContent, NModal,
   NEmpty, NForm, NFormItem, NInput, NMessageProvider, NSelect, NSpace, NSpin,
   NSwitch, NTabPane, NTabs, NTag, NTooltip,
 } = naive;

@@ -1,7 +1,7 @@
 package com.study.agent.chat.adapter.tool;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.study.agent.chat.domain.model.ToolDefinition;
+import com.study.agent.chat.domain.model.entity.ToolDefinition;
 import com.study.agent.chat.domain.port.Tool;
 import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;

@@ -8,41 +8,38 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
 
-import com.study.agent.chat.domain.model.SessionEntry;
-import com.study.agent.chat.domain.model.ToolCall;
+import com.study.agent.chat.domain.model.valueobj.LlmResponse;
+import com.study.agent.chat.domain.model.entity.SessionNode;
+import com.study.agent.chat.domain.model.valueobj.ToolCall;
+import com.study.agent.chat.domain.model.valueobj.Usage;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import com.study.agent.chat.domain.port.ChatSessionRepository.MessageRow;
-
 import static com.study.agent.chat.domain.port.ChatSessionRepository.DEFAULT_AGENT_ID;
 import static com.study.agent.chat.domain.port.ChatSessionRepository.DEFAULT_AGENT_NAME;
 import static com.study.agent.chat.domain.port.ChatSessionRepository.DEFAULT_SYSTEM_PROMPT;
 import com.study.agent.chat.domain.port.ChatSessionRepository.SessionDetail;
 import com.study.agent.chat.domain.port.ChatSessionRepository.SessionView;
+
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
  * 仓储适配器：ChatSessionRepository Port 的 PostgreSQL 实现（chat 上下文 · 基础设施层）。
  *
- * 【设计决策】
- * - 为什么 JDBC 不用 JPA：学习期要看见每条 SQL 在干什么（同 ADR-0006 的理念）
- * - 问答存成两条消息（role=user / assistant）而不是一条问答对：
- *   下一课做内存多轮时，历史就是 messages 数组，零改动衔接
- * - 常用统计字段（tokens/finish/model/耗时）独立成列方便查询统计；
- *   大 JSON（参数快照 / trace 原文）整块存 TEXT，不解析不索引
- * - 表结构用 CREATE TABLE IF NOT EXISTS 自动建：学习项目不引 Flyway，避免迁移工具的学习成本
- *
+ * 【职责】领域节点（SessionNode 三类）↔ chat_message 表列 的双向映射，别无他事：
+ * - 树结构/投影/不变量的真源在领域聚合 Session，这里不做任何路径计算
+ * - 历史遗留的"事件留痕行"（entry_type=event）在读侧被链穿透：不产出节点，
+ *   子节点挂接点直接指到它的上游——旧数据（含切换 agent 留痕）行为不变
+ * - 表结构用 CREATE TABLE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS 自动建：幂等，不引 Flyway
  */
 @Component
 public class PostgresChatSessionRepository implements ChatSessionRepository {
 
     private static final Logger log = LoggerFactory.getLogger(PostgresChatSessionRepository.class);
-
-    /** 存储层类型（entry_type 列）的 message 值：payload 解析只对对话消息生效（event 载荷投影不消费）。 */
-    private static final String ENTRY_TYPE_MESSAGE = "message";
-    private static final String ROLE_ASSISTANT = "assistant";
-    private static final String ROLE_TOOL = "tool";
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -55,7 +52,7 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
     /** 启动时自动建表：幂等，已存在则跳过。 */
     @PostConstruct
     void initSchema() {
-        // agent 实体表：会话绑定的"人设模板"（未来 model/tools 等配置也挂这里）
+        // agent 实体表：会话绑定的"人设模板"
         jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS agent (
                     id            VARCHAR(36) PRIMARY KEY,
@@ -63,6 +60,8 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                     system_prompt TEXT         NOT NULL,
                     created_at    TIMESTAMP    NOT NULL
                 )""");
+        // 工具白名单（JSON 数组文本；null = 全部放行）
+        jdbc.execute("ALTER TABLE agent ADD COLUMN IF NOT EXISTS tool_ids TEXT");
         // 内置默认 agent：ON CONFLICT 幂等 seed；已存在则不覆盖（用户改过的人设不丢）
         jdbc.update("""
                 INSERT INTO agent (id, name, system_prompt, created_at)
@@ -77,13 +76,11 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                     created_at TIMESTAMP    NOT NULL,
                     updated_at TIMESTAMP    NOT NULL
                 )""");
-        // 旧表补列：ADD COLUMN IF NOT EXISTS 幂等，新表刚建过列则跳过（不引 Flyway 的最小迁移）
         jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE");
-        // agent 绑定 + 会话级人设覆盖（旧数据自动得 default，历史会话行为不变）
+        // agent 绑定（创建时定型）；system_prompt 为历史遗留的会话级覆盖列（新代码不再写入，读侧兜底）
         jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS agent_id VARCHAR(36) NOT NULL DEFAULT '" + DEFAULT_AGENT_ID + "'");
         jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS system_prompt TEXT");
-        // 多用户归属（User 聚合落地）：旧数据全部归 u_local 本机用户，行为不变
-        jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS user_id VARCHAR(64) NOT NULL DEFAULT '" + com.study.agent.chat.domain.model.User.LOCAL_ID + "'");
+        jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS user_id VARCHAR(64) NOT NULL DEFAULT '" + com.study.agent.chat.domain.model.valueobj.User.LOCAL_ID + "'");
         jdbc.execute("CREATE INDEX IF NOT EXISTS idx_session_user ON chat_session (user_id, updated_at DESC)");
         jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS chat_message (
@@ -105,31 +102,21 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                     created_at        TIMESTAMP    NOT NULL
                 )""");
         jdbc.execute("CREATE INDEX IF NOT EXISTS idx_msg_session ON chat_message (session_id, id)");
-        initEntryTreeSchema();
+        // 树三件套（entry_id/parent_id/entry_type）+ leaf 指针
+        jdbc.execute("ALTER TABLE chat_message ADD COLUMN IF NOT EXISTS entry_id VARCHAR(12)");
+        jdbc.execute("ALTER TABLE chat_message ADD COLUMN IF NOT EXISTS parent_id VARCHAR(12)");
+        jdbc.execute("ALTER TABLE chat_message ADD COLUMN IF NOT EXISTS entry_type VARCHAR(16) NOT NULL DEFAULT 'message'");
+        jdbc.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_msg_entry ON chat_message (entry_id)");
+        jdbc.execute("CREATE INDEX IF NOT EXISTS idx_msg_parent ON chat_message (session_id, parent_id)");
+        jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS leaf_entry_id VARCHAR(12)");
         backfillEntryTree();
         log.info("[store] 表就绪（agent / chat_session / chat_message），默认 agent 已 seed");
     }
 
     /**
-     * 会话树化 DDL（幂等，纯加法，行为零变化）：chat_message 加树三件套（entry_id/parent_id/entry_type），
-     * chat_session 加当前位置指针（leaf_entry_id）。entry_type 存储层类型与 role（LLM 角色）分层——
-     * user/assistant/tool 是消息内部的角色，message/event/compaction/context_edit 是存储条目的类型。
-     */
-    private void initEntryTreeSchema() {
-        jdbc.execute("ALTER TABLE chat_message ADD COLUMN IF NOT EXISTS entry_id VARCHAR(12)");
-        jdbc.execute("ALTER TABLE chat_message ADD COLUMN IF NOT EXISTS parent_id VARCHAR(12)");
-        jdbc.execute("ALTER TABLE chat_message ADD COLUMN IF NOT EXISTS entry_type VARCHAR(16) NOT NULL DEFAULT 'message'");
-        // PG 唯一索引不去重 NULL：回填前/失败行多个 NULL 不冲突，幂等安全
-        jdbc.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_msg_entry ON chat_message (entry_id)");
-        jdbc.execute("CREATE INDEX IF NOT EXISTS idx_msg_parent ON chat_message (session_id, parent_id)");
-        jdbc.execute("ALTER TABLE chat_session ADD COLUMN IF NOT EXISTS leaf_entry_id VARCHAR(12)");
-    }
-
-    /**
      * 旧数据回填（只补空行，WHERE 幂等，可重复执行）：
      * entry_id = id 的 8-hex；parent = 同会话按 id 排序的前一行 entry_id（线性链=退化树）；
-     * entry_type 按 role 区分（旧 role=event 的行 → event）。leaf 回填为每会话最新一行的 entry_id。
-     * leaf 加 WHERE leaf_entry_id IS NULL：未来回滚改了指针后重启不被这里拉回最新——指针一旦设定归运行时管。
+     * leaf 回填为每会话最新一行的 entry_id（已设定的指针不覆盖）。
      */
     private void backfillEntryTree() {
         int rows = jdbc.update("""
@@ -153,51 +140,57 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         }
     }
 
-    /** 新条目 id：8-hex 随机（UUID 去横线前 8 位）。全局唯一由 uk_msg_entry 兑现，碰撞概率对学习项目足够。 */
-    private static String newEntryId() {
-        return UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-    }
+    // ---- 写：节点 → 表列 ----
 
     /**
-     * 新建会话；标题取首句前 30 字；只存 agent_id 引用（agentId 空 → default；覆盖空 → 不存，实时取 agent 模板）。
-     * 之后的轮次从库读（findSystemPrompt），不再随每次请求的参数变——"会话选 agent 发起"的落地点。
-     */
-    public String createSession(String firstQuestion, String agentId, String systemPromptOverride, String userId) {
-        String id = UUID.randomUUID().toString();
-        String title = truncateTitle(firstQuestion);
-        LocalDateTime now = LocalDateTime.now();
-        jdbc.update("""
-                INSERT INTO chat_session (id, title, agent_id, system_prompt, created_at, updated_at, user_id)
-                VALUES (?,?,?,?,?,?,?)""",
-                id, title,
-                isBlank(agentId) ? DEFAULT_AGENT_ID : agentId,
-                isBlank(systemPromptOverride) ? null : systemPromptOverride.strip(),
-                now, now,
-                isBlank(userId) ? com.study.agent.chat.domain.model.User.LOCAL_ID : userId);
-        return id;
-    }
-
-    /**
-     * 切换会话绑定的 agent：只改引用，历史/消息不动，下一轮 findBinding 按新 agent 组装（DSH recompose 语义）。
-     * 同时清空会话级 system_prompt 覆盖——它优先级最高，不清则换了 agent 也不生效；
-     * 切换的意图就是换人设，旧覆盖一并丢弃（留痕里会说明）。
-     * 返回是否命中（false = 会话不存在）。
-     */
-    public boolean switchAgent(String sessionId, String agentId) {
-        return jdbc.update("""
-                UPDATE chat_session SET agent_id = ?, system_prompt = NULL, updated_at = ?
-                WHERE id = ?""",
-                agentId, LocalDateTime.now(), sessionId) > 0;
-    }
-
-    /**
-     * 持久化一个条目（所有入库动作的唯一落点）：INSERT 一行树条目 + 推进 leaf 指针（顺带 touch updated_at）。
-     * entryId 由领域树生成后经 Draft.withEntryId 带进来，实现照抄落库；null 时兜底生成（防御，正常路径不触发）。
-     * entry_type/role 两列的值由领域枚举 {@link SessionEntry.Type} 对齐（存储值不变，旧数据零迁移）。
+     * 持久化一个节点（所有入库的唯一落点）：INSERT 一行 + 推进 leaf 指针（顺带 touch updated_at）。
+     * 映射：用户输入→role=user；模型调用→role=assistant（点单时 params_json 带全部 calls，
+     * 说话时统计列带计费）；工具结果→role=tool（params_json 带 toolCallId 挂接点）。
      */
     @Override
-    public String saveEntry(SessionEntry.Draft d) {
-        String entryId = d.entryId() != null ? d.entryId() : newEntryId();
+    public String saveNode(String sessionId, SessionNode node, String displayJson) {
+        String entryId = node.nodeId();
+        String role;
+        String content;
+        String paramsJson;
+        String reasoning = null;
+        Usage usage = null;
+        String traceJson = null;
+
+        // 三类节点 → 表列（Java 17 的 switch 模式匹配还是 preview，用 instanceof 链）
+        if (node instanceof SessionNode.UserInput u) {
+            role = "user";
+            content = u.text();
+            paramsJson = null;
+        } else if (node instanceof SessionNode.LlmCall call) {
+            role = "assistant";
+            usage = call.usage();
+            traceJson = call.traceJson();
+            if (call.response() instanceof LlmResponse.TextAnswer t) {
+                content = t.content() == null ? "" : t.content();
+                reasoning = t.reasoningContent();
+                paramsJson = displayJson; // 展示附件（工具明细/时间线快照），协议不需要
+            } else if (call.response() instanceof LlmResponse.ToolCallRequest r) {
+                content = ""; // 模型不说话只点单，协议上 content 为空
+                paramsJson = toJson(Map.of("toolCalls", r.calls()));
+            } else {
+                content = "";
+                paramsJson = null;
+            }
+        } else if (node instanceof SessionNode.ToolResult r) {
+            role = "tool";
+            content = r.result() == null ? "" : r.result();
+            Map<String, Object> meta = new HashMap<>();
+            meta.put("toolCallId", r.toolCallId());
+            if (r.toolName() != null) meta.put("toolName", r.toolName());
+            if (r.argumentsJson() != null) meta.put("argumentsJson", r.argumentsJson());
+            if (r.failed()) meta.put("failed", true);
+            paramsJson = toJson(meta);
+        } else {
+            // 防御：未知节点类型不落库（sealed 穷尽后不可达）
+            throw new IllegalStateException("未知节点类型: " + node.getClass());
+        }
+
         jdbc.update("""
                 INSERT INTO chat_message
                     (session_id, entry_id, parent_id, entry_type, role, content, params_json,
@@ -205,135 +198,198 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                      prompt_tokens, completion_tokens, total_tokens, reasoning_tokens,
                      finish_reason, elapsed_millis, trace_json, created_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                d.sessionId(), entryId, d.parentId(), d.entryType().storageType(), d.entryType().storageRole(),
-                d.content(), d.paramsJson(),
-                d.reasoning(), d.requestedModel(), d.servedModel(),
-                d.promptTokens(), d.completionTokens(), d.totalTokens(), d.reasoningTokens(),
-                d.finishReason(), d.elapsedMillis(), d.traceJson(), LocalDateTime.now());
-        // leaf 推进 + 会话更新时间：append-only 树上 leaf 永远指向最新事实，无需调用方手动维护
+                sessionId, entryId, node.parentId(), "message", role, content, paramsJson,
+                reasoning,
+                usage == null ? null : usage.requestedModel(),
+                usage == null ? null : usage.servedModel(),
+                usage == null ? null : usage.promptTokens(),
+                usage == null ? null : usage.completionTokens(),
+                usage == null ? null : usage.totalTokens(),
+                usage == null ? null : usage.reasoningTokens(),
+                usage == null ? null : usage.finishReason(),
+                usage == null ? null : usage.elapsedMillis(),
+                traceJson, node.at());
+        // leaf 推进 + 会话更新时间：append-only 树上 leaf 永远指向最新事实
         jdbc.update("UPDATE chat_session SET leaf_entry_id = ?, updated_at = ? WHERE id = ?",
-                entryId, LocalDateTime.now(), d.sessionId());
+                entryId, LocalDateTime.now(), sessionId);
         return entryId;
     }
 
-    /**
-     * 读会话全部条目（时间正序，含所有分支）——SessionTree.of 的构建原料；路径计算在领域聚合里。
-     * 全量扫描走 idx_msg_session (session_id, id) 索引；未来会话树变大时可加 findPath（递归 CTE）优化——
-     * 投影正确性的真源在领域内存投影，这只是加载端的性能选项，不再是契约。
-     * payload 在这里解析成领域结构（Jackson 只出现在 adapter，领域投影不碰 JSON）；解析失败归入无载荷。
-     */
+    // ---- 读：表列 → 节点（含历史 EVENT 行的链穿透） ----
+
     @Override
-    public List<SessionEntry> loadEntries(String sessionId) {
-        return jdbc.query("""
-                SELECT entry_id, parent_id, entry_type, role, content, params_json, created_at
+    public List<SessionNode> loadNodes(String sessionId) {
+        List<RawRow> rows = jdbc.query("""
+                SELECT entry_id, parent_id, entry_type, role, content, params_json, reasoning,
+                       requested_model, served_model, prompt_tokens, completion_tokens, total_tokens,
+                       reasoning_tokens, finish_reason, elapsed_millis, trace_json, created_at
                   FROM chat_message WHERE session_id = ? ORDER BY id""",
-                (rs, i) -> {
-                    String storageType = rs.getString("entry_type");
-                    String role = rs.getString("role");
-                    SessionEntry.Payload payload = parsePayload(storageType, role, rs.getString("params_json"));
-                    return new SessionEntry(
-                            rs.getString("entry_id"), rs.getString("parent_id"),
-                            SessionEntry.Type.fromStorage(storageType, role, payload),
-                            rs.getString("content"), payload,
-                            rs.getTimestamp("created_at").toLocalDateTime());
-                }, sessionId);
+                (rs, i) -> new RawRow(
+                        rs.getString("entry_id"), rs.getString("parent_id"), rs.getString("entry_type"),
+                        rs.getString("role"), rs.getString("content"), rs.getString("params_json"),
+                        rs.getString("reasoning"), rs.getString("requested_model"), rs.getString("served_model"),
+                        (Integer) rs.getObject("prompt_tokens"), (Integer) rs.getObject("completion_tokens"),
+                        (Integer) rs.getObject("total_tokens"), (Integer) rs.getObject("reasoning_tokens"),
+                        rs.getString("finish_reason"), (Integer) rs.getObject("elapsed_millis"),
+                        rs.getString("trace_json"), rs.getTimestamp("created_at").toLocalDateTime()),
+                sessionId);
+
+        Map<String, RawRow> byId = new HashMap<>();
+        rows.forEach(r -> byId.put(r.entryId(), r));
+
+        List<SessionNode> nodes = new ArrayList<>();
+        for (RawRow r : rows) {
+            if ("event".equals(r.entryType())) {
+                continue; // 历史留痕行：不产出节点（其子行的挂接点在下面穿透到上游）
+            }
+            String parentId = resolveNonEventParent(byId, r.parentId());
+            switch (r.role()) {
+                case "user" -> nodes.add(new SessionNode.UserInput(
+                        r.entryId(), parentId, r.content(), r.createdAt()));
+                case "assistant" -> {
+                    List<ToolCall> calls = parseToolCalls(r.paramsJson());
+                    LlmResponse response = calls.isEmpty()
+                            ? new LlmResponse.TextAnswer(r.content(), r.reasoning())
+                            : new LlmResponse.ToolCallRequest(calls);
+                    nodes.add(new SessionNode.LlmCall(r.entryId(), parentId, response,
+                            new Usage(r.requestedModel(), r.servedModel(), r.promptTokens(), r.completionTokens(),
+                                    r.totalTokens(), r.reasoningTokens(), r.finishReason(), r.elapsedMillis()),
+                            r.traceJson(), r.createdAt()));
+                }
+                case "tool" -> {
+                    Map<String, Object> meta = parseParamsSafe(r.paramsJson());
+                    String toolCallId = meta == null ? null : (String) meta.get("toolCallId");
+                    Object toolName = meta == null ? null : meta.get("toolName");
+                    Object arguments = meta == null ? null : meta.get("argumentsJson");
+                    nodes.add(new SessionNode.ToolResult(r.entryId(), parentId, toolCallId,
+                            toolName instanceof String s ? s : null,
+                            arguments instanceof String s ? s : null,
+                            r.content(),
+                            meta != null && Boolean.TRUE.equals(meta.get("failed")),
+                            r.createdAt()));
+                }
+                default -> { /* 未知角色：跳过（存储协议变更要显式感知的旧策略在此放宽为跳过） */ }
+            }
+        }
+        return nodes;
     }
 
-    /** 当前位置指针。会话不存在或无消息 → null。 */
-    @Override
-    public String loadLeafEntryId(String sessionId) {
-        List<String> rows = jdbc.query(
-                "SELECT leaf_entry_id FROM chat_session WHERE id = ?",
-                (rs, i) -> rs.getString("leaf_entry_id"), sessionId);
-        return rows.isEmpty() ? null : rows.get(0);
+    /** 链穿透：向上跳过历史 EVENT 行，返回第一个非 EVENT 祖先（无 EVENT 时原样返回）。 */
+    private static String resolveNonEventParent(Map<String, RawRow> byId, String parentId) {
+        String cursor = parentId;
+        int depth = 0;
+        while (cursor != null && depth++ < 100) {
+            RawRow row = byId.get(cursor);
+            if (row == null || !"event".equals(row.entryType())) {
+                return cursor;
+            }
+            cursor = row.parentId();
+        }
+        return null;
     }
-
-    /** 显式写位置指针（回滚/分支切换的未来入口）：不 touch updated_at——切分支不算"会话有新消息"。 */
-    @Override
-    public void saveLeafEntryId(String sessionId, String entryId) {
-        jdbc.update("UPDATE chat_session SET leaf_entry_id = ? WHERE id = ?", entryId, sessionId);
-    }
-
-    // ---- params_json → 领域载荷（读侧）：只建模投影消费的两种形状，其余归入无载荷 ----
 
     /**
-     * 条目载荷解析：assistant 行的 {toolCalls:[…]} → 点单载荷；tool 行的 {toolCallId:"…"} → 挂接载荷。
-     * 解析失败（空/坏 JSON/形状不认识）一律归入无载荷——投影侧的脏数据退化语义由此保证，不因脏数据挂掉。
+     * 当前位置指针。会话不存在或无消息 → null。
+     * leaf 指向历史 EVENT 留痕行（或其祖先有 EVENT）时向上穿透：leaf 必须指向领域节点。
      */
-    private SessionEntry.Payload parsePayload(String storageType, String role, String paramsJson) {
-        if (!ENTRY_TYPE_MESSAGE.equals(storageType) || paramsJson == null || paramsJson.isBlank()) {
-            return SessionEntry.Payload.absent();
+    @Override
+    public String loadLeafNodeId(String sessionId) {
+        List<String> rows = jdbc.query(
+                "SELECT s.leaf_entry_id FROM chat_session s WHERE s.id = ?",
+                (rs, i) -> rs.getString(1), sessionId);
+        String leaf = rows.isEmpty() ? null : rows.get(0);
+        if (leaf == null) {
+            return null;
         }
-        java.util.Map<String, Object> meta = parseParamsSafe(paramsJson);
-        if (meta == null) {
-            return SessionEntry.Payload.absent();
-        }
-        if (ROLE_ASSISTANT.equals(role)) {
-            Object calls = meta.get("toolCalls");
-            if (calls instanceof List<?> list && !list.isEmpty()) {
-                List<ToolCall> parsed = parseToolCalls((List<Object>) list);
-                return parsed.isEmpty() ? SessionEntry.Payload.absent() : SessionEntry.Payload.ofToolCalls(parsed);
-            }
-            return SessionEntry.Payload.absent();
-        }
-        if (ROLE_TOOL.equals(role)) {
-            Object callId = meta.get("toolCallId");
-            return callId instanceof String id && !id.isEmpty()
-                    ? SessionEntry.Payload.ofToolCallId(id) : SessionEntry.Payload.absent();
-        }
-        return SessionEntry.Payload.absent();
+        Map<String, RawRow> chain = loadIdTypeParentChain(sessionId);
+        return resolveNonEventParent(chain, leaf);
     }
 
-    /** params_json 宽松解析：空/坏 JSON 返回 null（不因脏数据挂掉）。 */
+    /** 读会话全部行的 (entry_id → entry_type/parent_id) 索引：链穿透用。 */
+    private Map<String, RawRow> loadIdTypeParentChain(String sessionId) {
+        Map<String, RawRow> byId = new HashMap<>();
+        jdbc.query("SELECT entry_id, entry_type, parent_id FROM chat_message WHERE session_id = ?",
+                rs -> {
+                    byId.put(rs.getString("entry_id"),
+                            new RawRow(rs.getString("entry_id"), rs.getString("parent_id"),
+                                    rs.getString("entry_type"), null, null, null, null, null, null,
+                                    null, null, null, null, null, null, null, null));
+                },
+                sessionId);
+        return byId;
+    }
+
+    @Override
+    public void saveLeafNodeId(String sessionId, String nodeId) {
+        jdbc.update("UPDATE chat_session SET leaf_entry_id = ? WHERE id = ?", nodeId, sessionId);
+    }
+
+    // ---- params_json 解析（读侧）：坏数据退化，不因脏数据挂掉 ----
+
+    /** 存根/结果行的 params_json → ToolCall 列表；坏数据退化为空列表（上层按普通 assistant 处理）。 */
+    private List<ToolCall> parseToolCalls(String paramsJson) {
+        if (paramsJson == null || paramsJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            Map<String, Object> meta = parseParamsSafe(paramsJson);
+            if (meta == null || !(meta.get("toolCalls") instanceof List<?> raw) || raw.isEmpty()) {
+                return List.of();
+            }
+            return mapper.convertValue(raw,
+                    mapper.getTypeFactory().constructCollectionType(List.class, ToolCall.class));
+        } catch (Exception e) {
+            log.warn("[store] 存根行 toolCalls 解析失败，投影退化为普通 assistant 消息: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** params_json 宽松解析：空/坏 JSON 返回 null。 */
     @SuppressWarnings("unchecked")
-    private java.util.Map<String, Object> parseParamsSafe(String json) {
+    private Map<String, Object> parseParamsSafe(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
         try {
             Object v = mapper.readValue(json, Object.class);
-            return v instanceof java.util.Map<?, ?> m ? (java.util.Map<String, Object>) m : null;
+            return v instanceof Map<?, ?> m ? (Map<String, Object>) m : null;
         } catch (Exception e) {
             return null;
         }
     }
 
-    /** 存根载荷 toolCalls 数组 → ToolCall 领域列表；坏数据退化为空（上游归入无载荷 → 投影按普通 assistant 走）。 */
-    private List<ToolCall> parseToolCalls(List<Object> raw) {
+    private String toJson(Object value) {
+        if (value == null) {
+            return null;
+        }
         try {
-            return mapper.convertValue(raw,
-                    mapper.getTypeFactory().constructCollectionType(List.class, ToolCall.class));
+            return mapper.writeValueAsString(value);
         } catch (Exception e) {
-            log.warn("[store] 存根行 toolCalls 解析失败，归入无载荷（投影退化为普通 assistant 消息）: {}", e.getMessage());
-            return List.of();
+            return "{\"error\":\"serialize failed: " + e.getMessage().replace("\"", "'") + "\"}";
         }
     }
 
-    /** 会话用量汇总（token 账本读模型，实时 SUM）。会话不存在返回 null。 */
-    public com.study.agent.chat.domain.model.SessionUsage usageOf(String sessionId) {
-        return jdbc.query("""
-                SELECT COUNT(*) AS msgs,
-                       COUNT(*) FILTER (WHERE role = 'user') AS user_msgs,
-                       COUNT(*) FILTER (WHERE role = 'assistant') AS assistant_msgs,
-                       SUM(prompt_tokens) AS prompt_tokens,
-                       SUM(completion_tokens) AS completion_tokens,
-                       SUM(total_tokens) AS total_tokens
-                FROM chat_message WHERE session_id = ?""",
-                (rs, i) -> new com.study.agent.chat.domain.model.SessionUsage(
-                        rs.getInt("msgs"), rs.getInt("user_msgs"), rs.getInt("assistant_msgs"),
-                        intOrNull(rs, "prompt_tokens"), intOrNull(rs, "completion_tokens"),
-                        intOrNull(rs, "total_tokens")),
-                sessionId).stream().findFirst().orElse(null);
+    // ---- 会话管理 ----
+
+    public String createSession(String firstQuestion, String agentId, String userId) {
+        String id = UUID.randomUUID().toString();
+        String title = truncateTitle(firstQuestion);
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("""
+                INSERT INTO chat_session (id, title, agent_id, created_at, updated_at, user_id)
+                VALUES (?,?,?,?,?,?)""",
+                id, title,
+                isBlank(agentId) ? DEFAULT_AGENT_ID : agentId,
+                now, now,
+                isBlank(userId) ? com.study.agent.chat.domain.model.valueobj.User.LOCAL_ID : userId);
+        return id;
     }
 
-    /** SUM(int) 在 PG JDBC 返回 Long（无行时 null），避免强转 ClassCastException。 */
-    private static Integer intOrNull(java.sql.ResultSet rs, String col) throws java.sql.SQLException {
-        long v = rs.getLong(col);
-        return rs.wasNull() ? null : (int) v;
-    }
-
-    /** 会话当前的 agent 绑定 + 生效人设（切换/续轮共用的一条 SQL）：会话覆盖 > agent 模板 > 内置默认。 */
+    /** 会话当前的 agent 绑定 + 生效人设：agent 模板优先（会话级覆盖列是历史遗留，仅兜底）。 */
     public AgentBinding findBinding(String sessionId) {
         List<AgentBinding> rows = jdbc.query("""
                 SELECT s.agent_id, COALESCE(a.name, s.agent_id) AS agent_name,
-                       COALESCE(NULLIF(s.system_prompt, ''), a.system_prompt, ?) AS system_prompt
+                       COALESCE(NULLIF(a.system_prompt, ''), NULLIF(s.system_prompt, ''), ?) AS system_prompt
                 FROM chat_session s LEFT JOIN agent a ON a.id = s.agent_id
                 WHERE s.id = ?""",
                 (rs, i) -> new AgentBinding(
@@ -342,13 +398,13 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    /** 会话生效人设：委托 findBinding（同一 COALESCE，避免两处优先级漂移）。会话不存在返回 null。 */
+    /** 会话生效人设：委托 findBinding（同一优先级，避免两处漂移）。会话不存在返回 null。 */
     public String findSystemPrompt(String sessionId) {
         AgentBinding binding = findBinding(sessionId);
         return binding == null ? null : binding.systemPrompt();
     }
 
-    /** 内置默认 agent 的人设（CLI 一次性问答用，不经过会话）。agent 行缺失时回退 seed 常量。 */
+    /** 内置默认 agent 的人设（CLI 一次性问答用）。agent 行缺失时回退 seed 常量。 */
     public String findDefaultSystemPrompt() {
         List<String> rows = jdbc.query(
                 "SELECT system_prompt FROM agent WHERE id = ?",
@@ -357,7 +413,7 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         return rows.isEmpty() || rows.get(0) == null ? DEFAULT_SYSTEM_PROMPT : rows.get(0);
     }
 
-    /** 会话列表（含已归档，前端分组渲染）：仅该用户的；归档在后，组内按最近更新排序；带当前绑定 agent（实时引用）。 */
+    /** 会话列表（含已归档）：仅该用户的；归档在后，组内按最近更新排序。 */
     public List<SessionView> listSessions(String userId) {
         return jdbc.query("""
                 SELECT s.id, s.title, s.updated_at, s.archived, s.agent_id,
@@ -376,17 +432,14 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                 userId);
     }
 
-    /** 归档会话（软删除）。仅命中属于该用户的会话。返回是否命中。 */
     public boolean archiveSession(String sessionId, String userId) {
         return jdbc.update("UPDATE chat_session SET archived = TRUE WHERE id = ? AND user_id = ?", sessionId, userId) > 0;
     }
 
-    /** 恢复归档会话。仅命中属于该用户的会话。返回是否命中。 */
     public boolean restoreSession(String sessionId, String userId) {
         return jdbc.update("UPDATE chat_session SET archived = FALSE WHERE id = ? AND user_id = ?", sessionId, userId) > 0;
     }
 
-    /** 会话归属者（user_id）；会话不存在返回 null。 */
     public String findOwner(String sessionId) {
         List<String> rows = jdbc.query(
                 "SELECT user_id FROM chat_session WHERE id = ?",
@@ -394,12 +447,12 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    /** 会话详情：会话信息 + 全部消息（按时间正序）+ 生效人设（供前端链路首行直读）。会话不存在返回 null。 */
+    /** 会话详情：头部 + 全部消息行 + 生效人设。会话不存在返回 null。 */
     public SessionDetail getSession(String sessionId) {
         List<SessionDetail> head = jdbc.query("""
                 SELECT s.id, s.title, s.updated_at, s.archived, s.agent_id,
                        COALESCE(a.name, s.agent_id) AS agent_name,
-                       COALESCE(NULLIF(s.system_prompt, ''), a.system_prompt, ?) AS system_prompt
+                       COALESCE(NULLIF(a.system_prompt, ''), NULLIF(s.system_prompt, ''), ?) AS system_prompt
                 FROM chat_session s
                 LEFT JOIN agent a ON a.id = s.agent_id
                 WHERE s.id = ?""",
@@ -433,16 +486,27 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
                 rs.getString("trace_json"), rs.getTimestamp("created_at").toLocalDateTime());
     }
 
-    private String toJson(Object value) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            return mapper.writeValueAsString(value);
-        } catch (Exception e) {
-            // 序列化失败不该挡住保存正文——降级为错误标记
-            return "{\"error\":\"serialize failed: " + e.getMessage().replace("\"", "'") + "\"}";
-        }
+    /** 会话用量汇总（token 账本读模型，实时 SUM）。会话不存在返回 null。 */
+    public com.study.agent.chat.domain.model.valueobj.SessionUsage usageOf(String sessionId) {
+        return jdbc.query("""
+                SELECT COUNT(*) AS msgs,
+                       COUNT(*) FILTER (WHERE role = 'user') AS user_msgs,
+                       COUNT(*) FILTER (WHERE role = 'assistant') AS assistant_msgs,
+                       SUM(prompt_tokens) AS prompt_tokens,
+                       SUM(completion_tokens) AS completion_tokens,
+                       SUM(total_tokens) AS total_tokens
+                FROM chat_message WHERE session_id = ?""",
+                (rs, i) -> new com.study.agent.chat.domain.model.valueobj.SessionUsage(
+                        rs.getInt("msgs"), rs.getInt("user_msgs"), rs.getInt("assistant_msgs"),
+                        intOrNull(rs, "prompt_tokens"), intOrNull(rs, "completion_tokens"),
+                        intOrNull(rs, "total_tokens")),
+                sessionId).stream().findFirst().orElse(null);
+    }
+
+    /** SUM(int) 在 PG JDBC 返回 Long（无行时 null），避免强转 ClassCastException。 */
+    private static Integer intOrNull(java.sql.ResultSet rs, String col) throws java.sql.SQLException {
+        long v = rs.getLong(col);
+        return rs.wasNull() ? null : (int) v;
     }
 
     private static boolean isBlank(String value) {
@@ -452,5 +516,13 @@ public class PostgresChatSessionRepository implements ChatSessionRepository {
     private static String truncateTitle(String question) {
         String q = question == null ? "" : question.strip();
         return q.length() <= 30 ? q : q.substring(0, 30);
+    }
+
+    /** 原始行（穿透前的存储行）：读侧中间结构，不出本类。 */
+    private record RawRow(String entryId, String parentId, String entryType, String role, String content,
+                          String paramsJson, String reasoning, String requestedModel, String servedModel,
+                          Integer promptTokens, Integer completionTokens, Integer totalTokens,
+                          Integer reasoningTokens, String finishReason, Integer elapsedMillis,
+                          String traceJson, LocalDateTime createdAt) {
     }
 }

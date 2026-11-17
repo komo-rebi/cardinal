@@ -1,7 +1,7 @@
-package com.study.agent.chat.domain.model;
+package com.study.agent.chat.domain.model.valueobj;
 
 /**
- * 领域值对象：LLM 端点连接配置（不含 model —— model 是请求级参数，见 ChatRequest）。
+ * 领域值对象：LLM 端点连接配置（不含 model —— model 是请求级参数，见 LlmRequest）。
  * 由 infra 层（EnvConfig）装配时构造，llm 领域不感知 .env 的存在。
  */
 public record LlmEndpoint(String baseUrl, String apiKey, int timeoutSeconds) {

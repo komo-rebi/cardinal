@@ -1,4 +1,4 @@
-package com.study.agent.chat.domain.model;
+package com.study.agent.chat.domain.model.valueobj;
 
 /**
  * 领域值对象：模型请求调用的一次工具（协议里的 tool_calls 数组元素）。

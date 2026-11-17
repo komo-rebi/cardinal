@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>手写最小 AI Agent 框架（Java 版）· 课程幻灯片 v2</title>
+<style>
+:root{
+  --pri:#2f6feb; --pri-soft:#e8f0fe; --bg:#ffffff; --bg-alt:#f6f7f9;
+  --bd:#e5e7eb; --txt:#1f2328; --muted:#6b7280; --code-bg:#0d1117; --code-txt:#e6edf3;
+  --green:#1a7f37; --orange:#bf8700; --red:#cf222e; --purple:#8250df;
+}
+*{box-sizing:border-box; margin:0; padding:0;}
+html,body{height:100%; background:#111418; font-family:"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif; overflow:hidden;}
+/* ---------- 幻灯片舞台 ---------- */
+#stage{position:fixed; inset:0; display:flex; align-items:center; justify-content:center;}
+.slide{
+  width:min(96vw, calc(96vh * 16 / 9)); aspect-ratio:16/9; max-height:96vh;
+  background:var(--bg); border-radius:18px; box-shadow:0 24px 80px rgba(0,0,0,.5);
+  padding:56px 72px; display:none; flex-direction:column; position:relative; overflow:hidden;
+}
+.slide.active{display:flex; animation:fadeIn .28s ease;}
+@keyframes fadeIn{from{opacity:0; transform:translateY(14px);} to{opacity:1; transform:none;}}
+/* ---------- 通用排版 ---------- */
+.kicker{font-size:15px; font-weight:700; color:var(--pri); letter-spacing:.14em; margin-bottom:10px;}
+h1{font-size:44px; font-weight:800; line-height:1.25; margin-bottom:14px;}
+h2{font-size:32px; font-weight:750; line-height:1.3; margin-bottom:8px;}
+.sub{font-size:17px; color:var(--muted); line-height:1.7; margin-bottom:20px;}
+.body{flex:1; display:flex; flex-direction:column; min-height:0;}
+.cols{display:flex; gap:32px; flex:1; min-height:0;}
+.col{flex:1; min-width:0;}
+.pageno{position:absolute; right:32px; bottom:22px; font-size:13px; color:#c3c8d0; font-weight:600;}
+.foot{position:absolute; left:72px; bottom:22px; font-size:12.5px; color:#c3c8d0;}
+.slide.dark{background:#10151c; color:#e8ecf1;}
+.slide.dark .sub{color:#9aa4b2;}
+.slide.dark .foot,.slide.dark .pageno{color:#4d5866;}
+/* ---------- 列表 ---------- */
+ul.pts{list-style:none; font-size:18.5px; line-height:1.55;}
+ul.pts li{padding:9px 0 9px 30px; position:relative; border-bottom:1px dashed var(--bd);}
+ul.pts li:last-child{border-bottom:none;}
+ul.pts li::before{content:"▸"; position:absolute; left:6px; color:var(--pri); font-weight:800;}
+ul.pts b{color:var(--pri);}
+.slide.dark ul.pts li{border-bottom-color:#232b36;}
+.slide.dark ul.pts b{color:#79b0ff;}
+/* ---------- 代码 ---------- */
+pre.code{
+  background:var(--code-bg); color:var(--code-txt); border-radius:12px;
+  padding:18px 22px; font-family:"Cascadia Code",Consolas,"JetBrains Mono",monospace;
+  font-size:14.5px; line-height:1.62; overflow:hidden; white-space:pre;
+}
+pre.code .cm{color:#8b949e; font-style:italic;}   /* 注释 */
+pre.code .kw{color:#ff7b72;}                      /* 关键字 */
+pre.code .st{color:#a5d6ff;}                      /* 字符串 */
+pre.code .nu{color:#79c0ff;}                      /* 数字 */
+pre.code .an{color:#d2a8ff;}                      /* 注解/字段名 */
+pre.code .fn{color:#7ee787;}                      /* 函数 */
+pre.code .hl{background:rgba(47,111,235,.28); display:inline-block; width:100%; border-radius:4px;}
+.codecap{font-size:13px; color:var(--muted); margin:0 0 8px 4px; font-weight:600;}
+.codecap b{color:var(--txt);}
+/* ---------- 表格 ---------- */
+table.tb{width:100%; border-collapse:collapse; font-size:16.5px;}
+table.tb th{background:var(--pri-soft); color:var(--pri); font-weight:700; text-align:left; padding:10px 14px; border:1px solid #d8e3fb;}
+table.tb td{padding:9px 14px; border:1px solid var(--bd); line-height:1.5;}
+table.tb td code, .incode{font-family:Consolas,monospace; background:var(--bg-alt); border:1px solid var(--bd); border-radius:5px; padding:1px 7px; font-size:.88em; color:#c7254e;}
+/* ---------- 卡片 ---------- */
+.cards{display:flex; gap:18px;}
+.card{flex:1; background:var(--bg-alt); border:1px solid var(--bd); border-radius:14px; padding:18px 20px;}
+.card .ico{font-size:30px; margin-bottom:8px;}
+.card h3{font-size:17.5px; font-weight:700; margin-bottom:6px;}
+.card p{font-size:14.5px; color:var(--muted); line-height:1.6;}
+.card.hot{background:var(--pri-soft); border-color:#bcd4fb;}
+/* ---------- 徽章 / 状态 ---------- */
+.bdg{display:inline-block; font-size:13px; font-weight:700; border-radius:999px; padding:3px 13px; margin-right:8px;}
+.bdg.done{background:#dafbe1; color:var(--green);}
+.bdg.next{background:#fff1c9; color:var(--orange);}
+.bdg.todo{background:#eaeef2; color:var(--muted);}
+.bdg.now{background:#dbeafe; color:var(--pri);}
+/* ---------- 路线图 ---------- */
+.roadmap{display:flex; flex-direction:column; gap:12px; font-size:17px;}
+.rm{display:flex; align-items:center; gap:14px; padding:12px 18px; border-radius:12px; border:1px solid var(--bd); background:var(--bg-alt);}
+.rm .no{width:34px; height:34px; border-radius:10px; background:#d8dee6; color:#5a6572; display:flex; align-items:center; justify-content:center; font-weight:800; flex-shrink:0;}
+.rm.done{border-color:#b4e6c3;} .rm.done .no{background:#dafbe1; color:var(--green);}
+.rm.now{border-color:#a5c8fa; background:var(--pri-soft);} .rm.now .no{background:var(--pri); color:#fff;}
+.rm .t{font-weight:700; margin-right:10px;}
+.rm .d{color:var(--muted); font-size:14.5px;}
+.rm .tag{margin-left:auto;}
+/* ---------- 时序图（四拍） ---------- */
+.seq{position:relative; flex:1; min-height:0;}
+.seq .lane{position:absolute; top:0; bottom:0; width:2px; background:#c9d2dd;}
+.seq .lane.l{left:16%;} .seq .lane.r{left:72%;}
+.seq .actor{position:absolute; top:-6px; transform:translateX(-50%); background:var(--pri); color:#fff; font-weight:700; font-size:15px; padding:7px 18px; border-radius:10px; white-space:nowrap;}
+.seq .actor.gray{background:#5a6572;}
+.msg{position:absolute; height:26px; display:flex; align-items:center;}
+.msg .lbl{font-size:14px; font-weight:600; background:#fff; border:1px solid var(--bd); border-radius:8px; padding:3px 12px; white-space:nowrap; box-shadow:0 2px 6px rgba(0,0,0,.06);}
+.msg .arr{flex:1; height:2px; background:var(--pri); position:relative;}
+.msg .arr::after{content:""; position:absolute; right:-1px; top:-5px; border:6px solid transparent; border-left:10px solid var(--pri); border-right:0;}
+.msg.back .arr{background:#8b949e;} .msg.back .arr::after{border-left-color:#8b949e; right:auto; left:-1px; border-left:0; border-right:10px solid #8b949e;}
+.msg .ph{font-size:12px; font-weight:800; color:var(--pri); background:var(--pri-soft); border-radius:6px; padding:2px 8px; margin-right:8px;}
+.act{position:absolute; background:#fff4d6; border:1px solid #ecd28a; border-radius:8px; font-size:13.5px; font-weight:600; padding:5px 12px; white-space:nowrap;}
+.act.loop{background:#e7f5ec; border-color:#a9dcb9; color:#1a7f37; font-weight:800;}
+/* ---------- 流程箭头条 ---------- */
+.flow{display:flex; align-items:center; gap:0; margin:14px 0;}
+.flow .st{background:var(--pri-soft); border:2px solid var(--pri); color:var(--pri); font-weight:800; font-size:16.5px; border-radius:12px; padding:12px 20px; text-align:center; flex:1;}
+.flow .st small{display:block; font-size:12.5px; font-weight:600; color:var(--muted); margin-top:3px;}
+.flow .ar{font-size:22px; color:var(--pri); padding:0 10px; font-weight:800;}
+/* ---------- 键盘提示 & 进度 ---------- */
+#hud{position:fixed; left:0; right:0; bottom:0; display:flex; align-items:center; gap:14px; padding:10px 22px; color:#6d7885; font-size:13px; z-index:9;}
+#hud kbd{background:#232a33; border:1px solid #3a434e; border-radius:5px; padding:1px 8px; font-family:Consolas,monospace; color:#aab4c0;}
+#bar{position:fixed; top:0; left:0; height:4px; background:var(--pri); z-index:9; transition:width .25s;}
+#cnt{position:fixed; top:14px; right:22px; color:#6d7885; font-size:14px; font-weight:700; z-index:9;}
+/* 封面专属 */
+.cover-badge{display:inline-flex; align-items:center; gap:10px; background:var(--pri-soft); color:var(--pri); font-weight:700; font-size:16px; border-radius:999px; padding:8px 22px; margin-bottom:28px;}
+.two-json{display:flex; gap:22px;}
+.two-json pre{flex:1; font-size:13px;}
+</style>
+</head>
+<body>
+<div id="bar"></div><div id="cnt"></div>
+<div id="stage">
+
+<!-- ============ 1 封面 ============ -->
+<section class="slide dark active">
+  <div style="margin:auto; text-align:center; max-width:920px;">
+    <div class="cover-badge">🛠️ 手写系列 · 学习项目实录 · 第二季</div>
+    <h1 style="font-size:54px;">手写最小 AI Agent 框架</h1>
+    <h1 style="font-size:30px; color:#79b0ff; font-weight:600; margin-top:6px;">v2 · agent loop 落地 &amp; 双协议防腐层</h1>
+    <p class="sub" style="font-size:19px; margin-top:26px;">从「能调一次工具」到「自己跑完全程」——while 循环内核、Turn 工作日志、<br><b style="color:#e8ecf1;">换协议只改一个配置项</b>的防腐层实证</p>
+    <div style="display:flex; gap:14px; justify-content:center; margin-top:34px;">
+      <span class="bdg done">✅ 多轮点单循环</span><span class="bdg done">✅ Turn 状态机</span>
+      <span class="bdg done">✅ 领域建模四件套</span><span class="bdg done">✅ OpenAI + Anthropic 双协议</span>
+      <span class="bdg next">⏭ 流式 / 多 agent</span>
+    </div>
+    <p style="margin-top:44px; color:#4d5866; font-size:14px;">基于真实仓库 02-java-agent · v1 之后 6 个提交 · 每一行代码在 git log 里可追溯</p>
+  </div>
+  <div class="foot">study-pi / 02-java-agent · v2</div><div class="pageno">01</div>
+</section>
+
+<!-- ============ 2 路线图 v2 ============ -->
+<section class="slide">
+  <div class="kicker">COURSE MAP · UPDATED</div>
+  <h2>路线图 v2：循环内核已落地，双协议加播一期</h2>
+  <p class="sub">v1 计划的 6 个阶段已完成 5 个；「换协议不动领域」原本是远期目标，提前兑现</p>
+  <div class="body">
+    <div class="roadmap">
+      <div class="rm done"><div class="no">1</div><span class="t">单次调用 · 协议解剖</span><span class="d">HTTP POST、messages、usage、finish_reason、参数实验室</span><span class="tag"><span class="bdg done">✅</span></span></div>
+      <div class="rm done"><div class="no">2</div><span class="t">多轮对话与上下文</span><span class="d">全量重发 history；Postgres 持久化；20 条滑动窗口</span><span class="tag"><span class="bdg done">✅</span></span></div>
+      <div class="rm done"><div class="no">3</div><span class="t">工具调用 function calling</span><span class="d">tools 契约、点单、回填、工具管理</span><span class="tag"><span class="bdg done">✅</span></span></div>
+      <div class="rm done"><div class="no">4</div><span class="t">agent loop · 循环内核</span><span class="d">while 包住四拍；Turn 工作日志；TurnPolicy 轮次预算 —— 本季主角</span><span class="tag"><span class="bdg done">✅ 完成</span></span></div>
+      <div class="rm done"><div class="no">4.5</div><span class="t">双协议 · Anthropic Messages</span><span class="d">第二 ChatClient 实现，防腐层实证：换协议 = 改一个配置项</span><span class="tag"><span class="bdg done">✅ 加播</span></span></div>
+      <div class="rm"><div class="no">5</div><span class="t">能力扩展</span><span class="d">流式 tool_call delta 组装 / 多 agent 编排 / MCP 外部工具</span><span class="tag"><span class="bdg todo">规划中</span></span></div>
+    </div>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">02</div>
+</section>
+
+<!-- ============ 3 本季成果 ============ -->
+<section class="slide">
+  <div class="kicker">WHAT'S NEW</div>
+  <h2>v1 → v2：这季代码里长出来的四样东西</h2>
+  <p class="sub">对应提交 17d8378 → 15c6dbc，每个都能在 git log 里对上号</p>
+  <div class="body" style="justify-content:center;">
+    <div class="cards">
+      <div class="card hot"><div class="ico">🔁</div><h3>while 循环内核</h3><p>3-1 只跑一拍，串联任务在第二跳被拦；现在模型连点几张、连轮点单都执行，直到说人话或预算耗尽</p></div>
+      <div class="card"><div class="ico">📜</div><h3>Turn 工作日志</h3><p>一轮提问的 append-only 消息日志：跳与跳之间靠 snapshot 整体重发，随时可回答"这次到底传了什么"</p></div>
+      <div class="card"><div class="ico">🔌</div><h3>双协议防腐层</h3><p>AnthropicChatClient：协议差异全关在 adapter 里，领域层零改动——Port/Adapter 的第一次实战回报</p></div>
+      <div class="card"><div class="ico">🕵️</div><h3>执行时间线</h3><p>多跳 LLM 调用、每次工具执行、每个落库动作按序记录——排查第一问永远是"这个现象去哪查"</p></div>
+    </div>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">03</div>
+</section>
+
+<!-- ============ 4 心智模型 ============ -->
+<section class="slide">
+  <div class="kicker">MENTAL MODEL</div>
+  <h2>先钉死一个公式：Agent 到底是什么</h2>
+  <p class="sub">这季所有代码都在给这个公式的四个词找对应物</p>
+  <div class="body">
+    <div style="background:var(--pri-soft); border:2px solid var(--pri); border-radius:14px; padding:26px 32px; font-size:24px; font-weight:800; color:var(--pri); text-align:center; line-height:1.6;">
+      Agent <span style="color:var(--txt)">=</span> 模型<span style="color:var(--muted); font-size:17px;">（决策函数）</span>
+      + 循环<span style="color:var(--muted); font-size:17px;">（自主性来源）</span>
+      + 工具<span style="color:var(--muted); font-size:17px;">（行动能力）</span>
+      + 上下文<span style="color:var(--muted); font-size:17px;">（现状感知）</span>
+    </div>
+    <ul class="pts" style="margin-top:26px;">
+      <li><b>模型是"无状态的条件决策函数"</b>：f(现状) → 下一步动作；没有目标、记忆、主动性，两次相同输入输出相同</li>
+      <li><b>"自主"是受约束的</b>：只能在 tools 说明书内点单、按 JSON Schema 填参数——菜单内点菜，不是想吃什么做什么</li>
+      <li><b>真正的自主性来自 while 循环</b>：单次决策被循环串成持续行为才像 agent——这是本季的主角，下面 5 页讲它</li>
+    </ul>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">04</div>
+</section>
+
+<!-- ============ 5 四拍循环全景 ============ -->
+<section class="slide">
+  <div class="kicker">AGENT LOOP · 全景</div>
+  <h2>四拍循环：点单 → 执行 → 回填 → 再问，包在 while 里</h2>
+  <div class="body">
+    <div class="seq" style="min-height:320px;">
+      <div class="lane l"></div><div class="lane r"></div>
+      <div class="actor" style="left:16%;">我们的 Java 代码</div>
+      <div class="actor gray" style="left:72%;">LLM API</div>
+
+      <div class="msg" style="left:16%; width:56%; top:52px;"><span class="ph">①提问</span><span class="lbl">system + 历史 + user + tools（菜单）</span><span class="arr"></span></div>
+      <div class="msg back" style="left:16%; width:56%; top:98px;"><span class="arr"></span><span class="lbl" style="border-color:#b9c2cc;">assistant(tool_calls: geocode, weather) ②点单</span></div>
+
+      <div class="act" style="left:4%; top:142px; width:40%;">③执行：本地跑工具（失败也回填，不中断）</div>
+
+      <div class="msg" style="left:16%; width:56%; top:196px;"><span class="ph">④回填</span><span class="lbl">存根 + tool(id1) + tool(id2)，再调一跳</span><span class="arr"></span></div>
+
+      <div class="act loop" style="left:24%; top:242px; width:52%;">↻ while (toolCalls 非空)：再来一轮 —— 预算 TurnPolicy.maxRounds = 5</div>
+
+      <div class="msg back" style="left:16%; width:56%; top:300px;"><span class="arr"></span><span class="lbl" style="border-color:#b9c2cc;">content: "北京今天 12°C，适合穿外套" ⑤说人话 → 循环退出</span></div>
+    </div>
+    <p style="margin-top:10px; font-size:15px; color:var(--muted);">与 v1 的区别：v1 只跑一拍，geocode→weather 这类<b style="color:var(--pri)">串联任务在第二跳被拦</b>；现在 while 包住四拍，连轮点单全执行</p>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">05</div>
+</section>
+
+<!-- ============ 6 循环代码导读 ============ -->
+<section class="slide">
+  <div class="kicker">SOURCE READING</div>
+  <h2>整个 agent loop，就是 ChatAppService 里一个 while</h2>
+  <p class="codecap">ChatAppService.doAsk（节选）—— <b>10 行骨架就是全部</b></p>
+  <div class="body">
+<pre class="code"><span class="kw">final</span> TurnPolicy policy = TurnPolicy.<span class="fn">defaults</span>();                <span class="cm">// 轮次预算（下一页细讲）</span>
+<span class="kw">int</span> round = <span class="nu">0</span>;
+<span class="hl"><span class="kw">while</span> (response.message().toolCalls() != <span class="kw">null</span> &amp;&amp; !…isEmpty()) {  <span class="cm">// 终止条件：不再点单</span></span>
+    <span class="kw">if</span> (++round &gt; policy.<span class="fn">maxRounds</span>()) <span class="kw">break</span>;                    <span class="cm">// 预算耗尽：剩余点单不执行</span>
+<span class="hl">    turn.<span class="fn">appendStub</span>(response.message().toolCalls());             <span class="cm">// 点单存根原样入史（欠条）</span></span>
+    <span class="kw">for</span> (ToolCall call : response.message().toolCalls()) {
+        String result = tool == <span class="kw">null</span> ? <span class="st">"未知工具: …"</span>
+                : <span class="kw">try</span> tool.<span class="fn">execute</span>(call.argumentsJson())          <span class="cm">// 执行（异常也回填，见第 9 页）</span>
+<span class="hl">        turn.<span class="fn">appendResult</span>(call.id(), result);                    <span class="cm">// 回填：靠 tool_call_id 对号入座</span></span>
+    }
+    response = chatClient.<span class="fn">complete</span>(<span class="kw">new</span> ChatRequest(model, turn.<span class="fn">snapshot</span>(), …, tools));
+}                                                               <span class="cm">// tools 每跳都要重发！</span>
+turn.<span class="fn">markAnswered</span>();                                            <span class="cm">// 循环退出 = 本轮有答案</span></pre>
+    <ul class="pts" style="margin-top:20px; font-size:17px;">
+      <li><b>三处高亮就是三条协议铁律</b>：终止看 toolCalls、存根必须入史、结果按 id 挂靠</li>
+    </ul>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">06</div>
+</section>
+
+<!-- ============ 7 Turn 工作日志 ============ -->
+<section class="slide">
+  <div class="kicker">DOMAIN MODEL · Turn</div>
+  <h2>Turn：一轮提问的 append-only 工作日志</h2>
+  <p class="sub">LLM 协议无状态，跳与跳之间靠"整体重发"传记忆——那就把"这次到底发了什么"显式建模出来</p>
+  <div class="body">
+    <div class="cols">
+      <div class="col" style="flex:1.15;">
+<pre class="code" style="font-size:13.5px;"><span class="kw">public class</span> <span class="fn">Turn</span> {
+  <span class="kw">enum</span> Status { RECEIVED, CALLING,
+                TOOL_EXECUTING, ANSWERED }
+  <span class="kw">private final</span> List&lt;ChatMessage&gt; log;
+
+  <span class="kw">static</span> Turn <span class="fn">begin</span>(system, history, user)
+  <span class="cm">// system(每轮现拼)+历史+本轮user</span>
+
+  <span class="kw">void</span> <span class="fn">appendStub</span>(toolCalls)   <span class="cm">// 点单存根</span>
+  <span class="kw">void</span> <span class="fn">appendResult</span>(id, result) <span class="cm">// 结果回填</span>
+
+  <span class="hl">List&lt;ChatMessage&gt; <span class="fn">snapshot</span>()</span>
+  <span class="cm">// 不可变视图 = 每跳发给模型的</span>
+  <span class="cm">// 完整 messages 数组</span>
+}</pre>
+      </div>
+      <div class="col">
+        <ul class="pts" style="font-size:17px;">
+          <li><b>三层状态</b>：Conversation（跨提问，库持久）⊃ Turn（单次提问，本对象）⊃ Hop（单次调用，trace 记录）</li>
+          <li><b>不变量 1</b>：log 只追加不修改——第 N 跳请求 = 前 N-1 跳全部内容 + 新存根与回填</li>
+          <li><b>不变量 2</b>：snapshot 返回不可变视图——调用方改不动已发生的历史</li>
+          <li><b>状态机</b>：RECEIVED → CALLING ↔ TOOL_EXECUTING → ANSWERED</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">07</div>
+</section>
+
+<!-- ============ 8 点单存根 ============ -->
+<section class="slide">
+  <div class="kicker">PROTOCOL GOTCHA #1</div>
+  <h2>点单存根必须原样入史：欠条与还钱</h2>
+  <p class="sub">新手第一坑：只存工具结果、丢掉 assistant(tool_calls) —— 上游直接 400</p>
+  <div class="body">
+    <div class="two-json">
+<pre class="code">✅ 正确的 messages：
+[
+ system,
+ user "北京天气怎么样",
+ <span class="hl">assistant tool_calls:[            ← 存根（欠条）</span>
+ <span class="hl">   {id:"call_1", geocode(北京)}]</span>,
+ <span class="hl">tool "call_1" → 116.4,39.9       ← 还钱记录</span>
+ <span class="hl">   （id 是唯一的挂靠关系）</span>
+]</pre>
+<pre class="code">❌ 错误：丢掉存根
+[
+ system,
+ user "北京天气怎么样",
+ tool "call_1" → 116.4,39.9
+ <span class="cm">// 上游：'tool' messages must</span>
+ <span class="cm">// follow 'tool_calls'  → 400</span>
+ <span class="cm">// 这条结果挂在谁的账上？</span>
+]</pre>
+    </div>
+    <ul class="pts" style="margin-top:18px; font-size:17px;">
+      <li><b>为什么</b>：协议要求每条 role=tool 必须紧跟在带 tool_calls 的 assistant 之后、id 能找到出处——存根是账本，删了账本，还钱记录无处可挂</li>
+      <li><b>本项目</b>：Turn.appendStub() 把点单原文一字不动写进日志，snapshot 重发时自然带上</li>
+    </ul>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">08</div>
+</section>
+
+<!-- ============ 9 失败自愈 ============ -->
+<section class="slide">
+  <div class="kicker">PROTOCOL GOTCHA #2</div>
+  <h2>失败也是信息：异常回填，让模型自愈</h2>
+  <p class="sub">工具炸了 ≠ 请求失败。把错误当作 tool 结果回填，模型看得见原因，自己调整</p>
+  <div class="body">
+    <div class="cols">
+      <div class="col">
+<pre class="code" style="font-size:13.5px;"><span class="kw">if</span> (tool == <span class="kw">null</span>) {
+  result = <span class="st">"未知工具: "</span> + call.name()
+         + <span class="st">"（可用: …列表…）"</span>;
+} <span class="kw">else</span> {
+  <span class="kw">try</span> {
+    result = tool.<span class="fn">execute</span>(…);
+  } <span class="kw">catch</span> (Exception e) {
+<span class="hl">    result = <span class="st">"工具执行失败: "</span></span>
+<span class="hl">           + e.getMessage();</span>
+  }
+}
+turn.<span class="fn">appendResult</span>(call.id(), result);</pre>
+      </div>
+      <div class="col">
+        <ul class="pts" style="font-size:17px;">
+          <li><b>反模式</b>：异常往外抛 → 整轮对话 500，用户只看到报错，模型连补救机会都没有</li>
+          <li><b>本项目</b>：失败文本原样回填 → 模型下一跳看到原因，可能换参数重试、换工具、或直接跟用户解释</li>
+          <li><b>同理</b>：点单了不存在的工具，回填"未知工具 + 可用列表"，而不是直接崩</li>
+          <li><b>理念</b>：执行器只负责"如实汇报"，<b>不替模型做决定</b>——修复策略交给决策函数</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">09</div>
+</section>
+
+<!-- ============ 10 TurnPolicy ============ -->
+<section class="slide">
+  <div class="kicker">DOMAIN MODEL · TurnPolicy</div>
+  <h2>循环预算：从内联魔法数字到有名有姓的值对象</h2>
+  <p class="sub">为什么 maxRounds=5 值得一个独立类型？——约束领域化后才能被"解析"出来</p>
+  <div class="body">
+    <div class="cols">
+      <div class="col">
+<pre class="code" style="font-size:13.5px;"><span class="kw">public record</span> <span class="fn">TurnPolicy</span>(<span class="kw">int</span> maxRounds) {
+  <span class="kw">public static final int</span> DEFAULT_MAX_ROUNDS = <span class="nu">5</span>;
+  <span class="kw">public static</span> TurnPolicy <span class="fn">defaults</span>() { … }
+  <span class="kw">public</span> TurnPolicy {
+    <span class="kw">if</span> (maxRounds &lt; <span class="nu">1</span>)
+      <span class="kw">throw new</span> IllegalArgumentException(…);
+  }                                  <span class="cm">// 非法值造不出来</span>
+}</pre>
+      </div>
+      <div class="col">
+        <ul class="pts" style="font-size:17px;">
+          <li><b>为什么需要预算</b>：模型可能反复重试、工具互相触发、参数 bug 死循环点单——后果是烧钱且请求永不返回</li>
+          <li><b>为什么做成值对象</b>：不可变、属性全等等价、无身份——两个 maxRounds=5 的 policy 互换毫无区别</li>
+          <li><b>领域化的回报</b>：未来"深度调研模式"可从请求/agent 预设解析出更宽的 policy，<b>不改流程代码</b></li>
+          <li><b>预算耗尽时</b>：break 退出，剩余点单不执行，已执行结果保留 + 日志告警</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">10</div>
+</section>
+
+<!-- ============ 11 上下文管理 ============ -->
+<section class="slide">
+  <div class="kicker">CONTEXT MANAGEMENT</div>
+  <h2>上下文三原则：窗口、现拼、持久化边界</h2>
+  <div class="body" style="justify-content:center;">
+    <table class="tb">
+      <tr><th style="width:22%;">原则</th><th>做法</th><th style="width:34%;">为什么</th></tr>
+      <tr><td><b>滑动窗口</b></td><td>历史只带最近 <code>HISTORY_MAX_MESSAGES=20</code> 条</td><td>记忆 = 全量重发，历史越长越贵越慢；条数简单，token 级截断是下一季的活</td></tr>
+      <tr><td><b>system 每轮现拼</b></td><td>人设每轮从库里实时组装，<b>不入</b>历史消息</td><td>改人设/换 agent 下一轮立即生效；不占窗口额度；落库时快照进 params_json 供审计</td></tr>
+      <tr><td><b>中间态不入库</b></td><td>只有整轮结束后才落库（user 行 + assistant 行）</td><td>若工具轮中间态入库，滑动窗口可能把存根和回填<b>截散</b>——配对破坏，上游 400</td></tr>
+    </table>
+    <p style="margin-top:22px; font-size:16px; color:var(--muted);">当前库里只存 user/assistant 纯文本，恰好天然避开截散问题——这是设计使然还是运气？答案是前者：loadHistory 只取 role+content，thinking/trace 从一开始就不进上下文</p>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">11</div>
+</section>
+
+<!-- ============ 12 双协议防腐层 ============ -->
+<section class="slide">
+  <div class="kicker">ANTI-CORRUPTION LAYER</div>
+  <h2>本季压轴：第二 ChatClient，协议差异关在 adapter 里</h2>
+  <p class="sub">AnthropicChatClient（adapter/llm）——领域层的 ChatRequest/Response 从此被证明是协议中立的</p>
+  <div class="body">
+    <table class="tb" style="font-size:15px;">
+      <tr><th style="width:20%;">领域意图</th><th style="width:33%;">OpenAI 风格</th><th>Anthropic 风格（翻译后的去处）</th></tr>
+      <tr><td>人设</td><td><code>messages[0] role=system</code></td><td>顶层 <code>system</code> 字段（多条合并）</td></tr>
+      <tr><td>工具说明书</td><td><code>tools[].function.parameters</code></td><td><code>tools[].input_schema</code></td></tr>
+      <tr><td>模型点单</td><td><code>assistant.tool_calls[]</code>（参数是字符串）</td><td><code>tool_use</code> block（input 是对象 → 转字符串）</td></tr>
+      <tr><td>结果回填</td><td>一条 role=tool 一个结果</td><td>连续 tool 消息<b style="color:var(--pri)">合并为一条 user 的 tool_result blocks</b></td></tr>
+      <tr><td>停止原因</td><td><code>finish_reason</code></td><td><code>stop_reason</code> 映射：end_turn→stop / tool_use→tool_calls / max_tokens→length</td></tr>
+      <tr><td>max_tokens</td><td>可选</td><td>必填：领域 null → 补 4096 默认</td></tr>
+      <tr><td>思考 / 用量</td><td>reasoning_content / prompt_tokens</td><td>thinking block / input_tokens→prompt_tokens（映射回领域字段名）</td></tr>
+    </table>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">12</div>
+</section>
+
+<!-- ============ 13 换协议 = 一个配置 ============ -->
+<section class="slide">
+  <div class="kicker">PORT &amp; ADAPTER · 实证</div>
+  <h2>换协议 = 改一个配置项，领域层零改动</h2>
+  <p class="sub">n/seed/penalties 协议无对应：不发送、不报错——领域请求是协议中立的意图，adapter 只翻译自己支持的部分</p>
+  <div class="body">
+    <div class="flow" style="margin-top:6px;">
+      <div class="st" style="flex:1.3;">application<br>ChatAppService<small>只依赖 Port，不知道协议存在</small></div>
+      <div class="ar">→</div>
+      <div class="st">port<br><b>ChatClient</b><small>领域需要什么（接口）</small></div>
+      <div class="ar">→</div>
+      <div class="st" style="border-style:dashed;">OpenAiCompatChatClient<small>LLM_PROTOCOL=openai（默认）</small></div>
+      <div class="ar" style="color:#b9c2cc;">|</div>
+      <div class="st" style="border-style:dashed;">AnthropicChatClient<small>LLM_PROTOCOL=anthropic</small></div>
+    </div>
+    <pre class="code" style="margin-top:18px; font-size:14px;"><span class="cm"># infra/AppConfig 装配根按协议选 Bean —— 未配置时零改动，向后兼容</span>
+LLM_PROTOCOL=openai    <span class="cm"># | anthropic   （换协议就改这一行）</span></pre>
+    <ul class="pts" style="margin-top:16px; font-size:17px;">
+      <li><b>防腐层的意义</b>：厂商协议是外部模型，不该渗入领域——否则每接一家，核心逻辑被污染一分</li>
+      <li><b>实测方式</b>：python mock Anthropic 端点全链路验证翻译清单，不依赖真实 Claude key</li>
+    </ul>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">13</div>
+</section>
+
+<!-- ============ 14 可观测性 ============ -->
+<section class="slide">
+  <div class="kicker">OBSERVABILITY</div>
+  <h2>执行时间线：循环越长，越需要"去哪查"</h2>
+  <p class="sub">单跳时代出问题看一条日志；循环时代一跳变 N 跳——按发生顺序的 TimelineEntry 是排查入口</p>
+  <div class="body">
+    <div class="flow" style="margin-top:4px;">
+      <div class="st">用户提问入库<small>DB · user 行 + 参数快照</small></div>
+      <div class="ar">→</div>
+      <div class="st">模型调用 #1<small>内存 · trace 随响应返回</small></div>
+      <div class="ar">→</div>
+      <div class="st">工具执行<small>DB · assistant 行 params_json<br>点单原文 + 结果原文</small></div>
+      <div class="ar">→</div>
+      <div class="st">模型调用 #2<small>内存 · 最后一跳存 trace_json</small></div>
+      <div class="ar">→</div>
+      <div class="st">AI 回复入库<small>DB · 含当时人设快照</small></div>
+    </div>
+    <ul class="pts" style="margin-top:18px; font-size:17.5px;">
+      <li><b>每条 entry 都标注存储位置</b>（DB / 内存）——排查第一问永远是"这个现象去哪查"，时间线直接给答案</li>
+      <li><b>排查 agent bug 固定三问</b>：messages 实际发了什么（trace_json）→ tools 说明书怎么写的 → 终止条件是什么——80% 的 bug 落在这三处</li>
+    </ul>
+  </div>
+  <div class="foot">手写最小 AI Agent 框架（Java 版）</div><div class="pageno">14</div>
+</section>
+
+<!-- ============ 15 仓库全景 ============ -->
+<section class="slide dark">
+  <div style="margin:auto; text-align:center;">
+    <h1 style="font-size:38px;">仓库全景 v2：每一步都有据可查</h1>
+    <p class="sub" style="margin-top:12px;">domain 15 个值对象 · port 6 个接口 · adapter 12 个实现 · 双协议 · 前端 0 构建</p>
+    <pre class="code" style="text-align:left; display:inline-block; font-size:13.5px; margin-top:10px;">chat/
+├── domain/
+│   ├── model/     <span class="cm"># ChatMessage · Turn · TurnPolicy · LlmChannel · SessionUsage · User …（纯值对象，无 Jackson）</span>
+│   └── port/      <span class="cm"># ChatClient · ToolRegistry · ChatSessionRepository · UserRepository …（领域需要什么）</span>
+├── application/   <span class="cm"># ChatAppService —— 四拍 while 循环就在 doAsk 里</span>
+└── adapter/
+    ├── llm/        <span class="cm"># OpenAiCompatChatClient · AnthropicChatClient（双协议防腐层）</span>
+    ├── persistence/<span class="cm"># Postgres 四仓储</span>
+    └── tool/       <span class="cm"># Calculator · Geocode · WeatherForecast · HttpTool（脏活全在这）</span>
+interfaces/        <span class="cm"># Chat / Tool / Agent / Model 四个 REST 控制器</span>
+infra/             <span class="cm"># 装配根：LLM_PROTOCOL 选协议 Bean</span>
+static/app/        <span class="cm"># Vue3 零构建：store(状态) api(出口) components/(视图)</span></pre>
+  </div>
+  <div class="foot">study-pi / 02-java-agent · v2</div><div class="pageno">15</div>
+</section>
+
+<!-- ============ 16 结尾 ============ -->
+<section class="slide dark">
+  <div style="margin:auto; text-align:center;">
+    <h1 style="font-size:40px;">循环内核已闭环，下一季让它更"活"</h1>
+    <div style="display:flex; gap:16px; justify-content:center; margin-top:30px;">
+      <div class="card" style="background:#1a2230; border-color:#2b3646; width:280px;"><h3 style="color:#79b0ff;">⚡ 流式</h3><p style="color:#9aa4b2;">tool_calls 按 index 吐 delta，arguments 分片攒齐才能 parse</p></div>
+      <div class="card" style="background:#1a2230; border-color:#2b3646; width:280px;"><h3 style="color:#79b0ff;">🤖 多 agent 编排</h3><p style="color:#9aa4b2;">子 agent 独立 Turn，主会话只收结论——上下文互不污染</p></div>
+      <div class="card" style="background:#1a2230; border-color:#2b3646; width:280px;"><h3 style="color:#79b0ff;">🔗 MCP 外部工具</h3><p style="color:#9aa4b2;">ToolRegistry 的第三种来源，接上生态级工具市场</p></div>
+    </div>
+    <p style="margin-top:36px; font-size:20px; color:#79b0ff; font-weight:700;">Agent = 模型 + 循环 + 工具 + 上下文 —— 现在四样都有了 ✅</p>
+    <p style="margin-top:12px; color:#4d5866; font-size:14px;">如果这期对你有用，三连支持继续更 👋</p>
+  </div>
+  <div class="foot">study-pi / 02-java-agent · v2</div><div class="pageno">16</div>
+</section>
+
+</div>
+
+<div id="hud">
+  <span><kbd>←</kbd><kbd>→</kbd> 或 <kbd>空格</kbd> 翻页</span>
+  <span><kbd>Home</kbd>/<kbd>End</kbd> 首尾</span>
+  <span><kbd>F</kbd> 全屏</span>
+  <span>点击左右半屏也可翻页</span>
+</div>
+
+<script>
+const slides=[...document.querySelectorAll('.slide')];
+let cur=0;
+const bar=document.getElementById('bar'), cnt=document.getElementById('cnt');
+function show(i){
+  cur=Math.max(0,Math.min(slides.length-1,i));
+  slides.forEach((s,k)=>s.classList.toggle('active',k===cur));
+  bar.style.width=((cur+1)/slides.length*100)+'%';
+  cnt.textContent=(cur+1)+' / '+slides.length;
+}
+document.addEventListener('keydown',e=>{
+  if(['ArrowRight','PageDown',' '].includes(e.key)){e.preventDefault();show(cur+1);}
+  else if(['ArrowLeft','PageUp'].includes(e.key)){e.preventDefault();show(cur-1);}
+  else if(e.key==='Home')show(0);
+  else if(e.key==='End')show(slides.length-1);
+  else if(e.key.toLowerCase()==='f')document.documentElement.requestFullscreen?.();
+});
+document.addEventListener('click',e=>{
+  if(e.target.closest('pre,table,a'))return;
+  (e.clientX>innerWidth/2)?show(cur+1):show(cur-1);
+});
+show(0);
+</script>
+</body>
+</html>

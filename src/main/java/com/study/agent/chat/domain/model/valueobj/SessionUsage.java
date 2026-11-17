@@ -1,4 +1,4 @@
-package com.study.agent.chat.domain.model;
+package com.study.agent.chat.domain.model.valueobj;
 
 /**
  * 值对象：会话用量汇总（SessionUsage）——Session 聚合的消费账本读模型。

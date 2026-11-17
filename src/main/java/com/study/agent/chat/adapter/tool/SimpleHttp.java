@@ -18,7 +18,36 @@ final class SimpleHttp {
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
+            // 跟随终端代理环境变量（HTTPS_PROXY/HTTP_PROXY）：JDK HttpClient 默认直连，
+            // 而 open-meteo 这类境外 API 直连被墙——curl 能通（走代理）Java 却超时的根因就在这。
+            // 没配代理变量时保持默认行为（直连）。
+            .proxy(proxyFromEnv())
             .build();
+
+    /** 从环境变量解析代理（支持带/不带 scheme），解析失败回退默认（直连）。 */
+    private static java.net.ProxySelector proxyFromEnv() {
+        String proxy = firstNonBlank(System.getenv("HTTPS_PROXY"), System.getenv("https_proxy"),
+                System.getenv("HTTP_PROXY"), System.getenv("http_proxy"));
+        if (proxy == null) {
+            return java.net.ProxySelector.getDefault();
+        }
+        try {
+            URI u = URI.create(proxy.contains("://") ? proxy : "http://" + proxy);
+            int port = u.getPort() > 0 ? u.getPort() : 80;
+            return java.net.ProxySelector.of(new java.net.InetSocketAddress(u.getHost(), port));
+        } catch (Exception e) {
+            return java.net.ProxySelector.getDefault();
+        }
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) {
+                return v;
+            }
+        }
+        return null;
+    }
 
     private SimpleHttp() {
     }

@@ -1,6 +1,6 @@
 package com.study.agent.chat.domain.port;
 
-import com.study.agent.chat.domain.model.ToolDefinition;
+import com.study.agent.chat.domain.model.entity.ToolDefinition;
 
 /**
  * Port：模型可调用的工具（学习计划 3-1）。

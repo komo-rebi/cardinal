@@ -11,13 +11,13 @@
  */
 import { createApp } from './vue.js';
 import { LucIcon } from './icons.js';
-import { state, loadConfig, loadUi, loadSessions, loadAgents, loadTools, notify, toggleSidebar } from './store.js';
+import { state, loadConfig, loadUi, loadSessions, loadAgents, loadTools, loadChannels, notify, toggleSidebar } from './store.js';
 import { initMarkdown, paintMarkdown } from './utils.js';
 import { Sidebar, TopBar, MessageFlow, Composer } from './components/shell.js';
 import { TraceView } from './components/trace.js';
 import { AgentPanel, ToolPanel, SettingsPanel } from './components/panels.js';
 import {
-  NAlert, NButton, NCard, NConfigProvider, NEmpty, NForm, NFormItem,
+  NAlert, NButton, NCard, NConfigProvider, NEmpty, NForm, NFormItem, NModal,
   NInput, NMessageProvider, NSelect, NSpin, NSwitch, NTag, NTooltip,
   themeOverrides,
 } from './naive.js';
@@ -81,6 +81,7 @@ app.component('NTooltip', NTooltip);
 app.component('NConfigProvider', NConfigProvider);
 app.component('NForm', NForm);
 app.component('NFormItem', NFormItem);
+app.component('NModal', NModal);
 
 // v-md 指令：把 markdown 文本渲染成安全 HTML（marked + DOMPurify + 代码高亮）
 app.directive('md', {
@@ -116,7 +117,7 @@ loadUi();
  * 重试 + 失败提示让这种情况自愈或至少可见。
  */
 async function bootstrap(attempt = 1) {
-  const results = await Promise.all([loadSessions(), loadAgents(), loadTools()]);
+  const results = await Promise.all([loadSessions(), loadAgents(), loadTools(), loadChannels()]);
   const failed = results.filter((ok) => !ok).length;
   if (failed > 0 && attempt < 4) {
     setTimeout(() => bootstrap(attempt + 1), 800 * attempt);

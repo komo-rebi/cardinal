@@ -1,16 +1,16 @@
-package com.study.agent.chat.domain.model;
+package com.study.agent.chat.domain.model.valueobj;
 
 import java.util.List;
 
+import com.study.agent.chat.domain.model.entity.ToolDefinition;
+
 /**
- * 领域值对象：一次补全请求。对应 design.md 的 ChatRequest 契约。
+ * 值对象：一次大模型调用的请求（发给模型的东西）。
  *
- * 【本次目标】学习计划 3-1：新增 tools（工具功能说明书），模型据此决定是否发起 tool_calls
- * 【完成标准】每个字段为 null 时该字段不发送给上游（由服务端取默认值）；tools 同样
- *
- * 字段说明见 docs/llm参数速查.md；tools 契约见 {@link ToolDefinition}。
+ * 组装来源：投影出的历史消息（{@link Session#projectToMessages}）+ system 人设 + agent 工具白名单解析出的说明书 + 采样参数。
+ * 字段为 null = 不发送该字段，上游取默认值（不是"发一个 null 过去"）。
  */
-public record ChatRequest(
+public record LlmRequest(
         String model,
         List<ChatMessage> messages,
         Double temperature,
@@ -26,7 +26,7 @@ public record ChatRequest(
 ) {
 
     /** 紧凑构造器：防御性拷贝为不可变列表，外部改不动已发出的请求。 */
-    public ChatRequest {
+    public LlmRequest {
         messages = List.copyOf(messages);
         stop = stop == null ? null : List.copyOf(stop);
         tools = tools == null ? null : List.copyOf(tools);

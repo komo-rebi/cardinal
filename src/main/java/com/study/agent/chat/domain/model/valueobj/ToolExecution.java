@@ -1,4 +1,4 @@
-package com.study.agent.chat.domain.model;
+package com.study.agent.chat.domain.model.valueobj;
 
 /**
  * 领域值对象：一次工具执行的完整记录（模型点单 → 执行结果）。

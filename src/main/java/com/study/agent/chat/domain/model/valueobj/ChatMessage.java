@@ -1,4 +1,4 @@
-package com.study.agent.chat.domain.model;
+package com.study.agent.chat.domain.model.valueobj;
 
 import java.util.List;
 

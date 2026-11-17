@@ -1,6 +1,6 @@
 package com.study.agent.chat.domain.port;
 
-import com.study.agent.chat.domain.model.User;
+import com.study.agent.chat.domain.model.valueobj.User;
 
 import java.util.Optional;
 

@@ -6,12 +6,11 @@
  * 顶栏：会话标题 + 模型选择 + 会话 ID
  * 底栏：输入框 + Agent 选择 + 工具/参数状态
  */
-import { ref, computed, watch } from '../vue.js';
-import { state, activeParams, currentAgent, enabledToolCount, filteredSessions,
+import { ref, computed } from '../vue.js';
+import { state, activeParams, currentAgent, enabledToolCount, filteredSessions, turnsOf,
          send, newSession, openSession, archiveSession, restoreSession,
-         switchAgent, toggleSidebar, saveConfig } from '../store.js';
+         switchAgent, toggleSidebar } from '../store.js';
 import { dateGroup } from '../utils.js';
-import { api } from '../api.js';
 
 // ---------------- 侧栏：会话导航 ----------------
 export const Sidebar = {
@@ -77,6 +76,9 @@ export const Sidebar = {
           <span class="ico"><luc-icon name="settings" :size="15"/></span><span class="lbl">模型与参数</span>
           <span class="chip" v-if="activeParams.length">{{ activeParams.length }}</span>
         </button>
+        <a class="sb-link" href="/architecture.html" target="_blank" title="数据存储设计（自省实时生成）">
+          <span class="ico"><luc-icon name="settings" :size="15"/></span><span class="lbl">架构设计</span>
+        </a>
       </div>
     </aside>
   `,
@@ -113,36 +115,17 @@ export const TopBar = {
       <div class="tb-right">
         <template v-if="isChatView">
           <span class="sid-chip" v-if="state.currentSessionId" title="点击复制会话 ID" @click="copyId">ID {{ state.currentSessionId.slice(0,8) }}…</span>
-          <div class="model-pick">
-            <span class="ico"><luc-icon name="brain-circuit" :size="15"/></span>
-            <n-select v-model:value="modelSel" :options="modelOptions" size="small" :consistent-menu-width="false" />
-          </div>
         </template>
         <n-button v-else size="small" quaternary @click="state.view = 'chat'">← 返回对话</n-button>
       </div>
     </header>
   `,
   setup() {
-    // 模型清单来自服务端（/api/models）：模型 id 与通道强绑定，前端不能硬编码
-    const models = ref([]);
-    const defaultModel = ref('');
-    const modelSel = ref('');
-    api.models().then((d) => {
-      models.value = d.models || [];
-      defaultModel.value = d.defaultModel || '';
-    }).catch(() => {});
-    // 下拉改动即写入本地配置（空=用服务端默认）
-    watch(modelSel, (v) => saveConfig({ model: v || '' }));
-    return { state, toggleSidebar, models, defaultModel, modelSel };
+    // 【旧顶栏模型下拉已删】多渠道后模型选择统一走发送框的「渠道·模型」下拉——
+    // 两个选择器并存会互相打架（顶栏写 config.model 显式覆盖，会悄悄盖掉底栏的渠道选择）
+    return { state, toggleSidebar };
   },
   computed: {
-    modelOptions() {
-      const opts = [];
-      if (this.defaultModel) opts.push({ label: '默认模型（' + this.defaultModel + '）', value: '' });
-      else opts.push({ label: '默认模型', value: '' });
-      this.models.forEach((m) => opts.push({ label: m, value: m }));
-      return opts;
-    },
     title() {
       const view = this.state.view;
       if (view === 'agents') return 'Agent 管理';
@@ -181,55 +164,55 @@ export const MessageFlow = {
         </div>
       </div>
 
-      <div v-for="(m, i) in state.messages" :key="i" class="msg-wrap">
-        <div v-if="m.role === 'user'" class="msg user">
-          <div class="bubble">{{ m.content }}</div>
-          <div class="msg-time">{{ m.createdAt }}</div>
+      <!-- 按轮次渲染：一轮 = 用户提问 + 段序列（思考→工具→结果→…）+ 最终回答，时间序连贯 -->
+      <div v-for="(turn, ti) in turns" :key="ti" class="msg-wrap">
+        <div class="msg user">
+          <div class="bubble">{{ turn.user.content }}</div>
+          <div class="msg-time">{{ turn.user.createdAt }}</div>
         </div>
 
-        <div v-else-if="m.role === 'event'" class="msg-event">
-          <span>{{ m.content }}</span><span class="dim"> · {{ m.createdAt }}</span>
-        </div>
-
-        <!-- 工具结果行（会话树中间态入库后出现在回放里）：紧凑展示，不走 AI 气泡 -->
-        <div v-else-if="m.role === 'tool'" class="msg-event">
-          <span class="dim">🔧 回填 {{ m.content }}</span><span class="dim"> · {{ m.createdAt }}</span>
-        </div>
-
-        <div v-else class="msg ai" :class="{ error: m.error }">
-          <!-- 思考过程：模型的内心戏，折叠在正文之上 -->
-          <details v-if="m.reasoningContent && m.reasoningContent.trim()" class="think">
-            <summary><span class="dot"></span>思考过程 · {{ m.reasoningContent.length }} 字</summary>
-            <div class="think-body md" v-md="m.reasoningContent"></div>
-          </details>
-
-          <!-- 工具调用：点单原文 + 执行结果（模型"真的动手了"的证据） -->
-          <details v-if="m.toolExecutions && m.toolExecutions.length" class="toolset">
-            <summary>
-              <span class="dot"></span>调用了 {{ m.toolExecutions.length }} 个工具
-              <span class="names">{{ toolNames(m) }}</span>
-            </summary>
-            <div class="toolset-body">
-              <div v-for="(t, ti) in m.toolExecutions" :key="ti" class="tool-item">
-                <div class="tool-head"><span class="tool-ico"><luc-icon name="wrench" :size="13"/></span><span class="tool-name">{{ t.toolName }}</span></div>
-                <div class="tool-label">入参（模型点单原文）</div>
-                <pre class="tool-args">{{ pretty(t.argumentsJson) }}</pre>
-                <div class="tool-label">执行结果（回填给模型）</div>
-                <div class="tool-result">{{ t.result }}</div>
+        <div class="msg ai" :class="{ error: turn.final && turn.final.error }">
+          <!-- 行动段：该跳思考（若有）→ 工具点单与结果，按发生顺序 -->
+          <template v-for="(seg, si) in turn.segments" :key="si">
+            <details v-if="seg.reasoning && seg.reasoning.trim()" class="think">
+              <summary><span class="dot"></span>思考过程 · {{ seg.reasoning.length }} 字</summary>
+              <div class="think-body md" v-md="seg.reasoning"></div>
+            </details>
+            <details class="toolset">
+              <summary>
+                <span class="dot"></span>工具调用 · {{ itemsLabel(seg) }}
+                <span class="names" v-if="firstResult(seg)">→ {{ brief(firstResult(seg)) }}</span>
+              </summary>
+              <div class="toolset-body">
+                <div v-for="(it, ii) in seg.items" :key="ii" class="tool-item">
+                  <div class="tool-head"><span class="tool-ico"><luc-icon name="wrench" :size="13"/></span><span class="tool-name">{{ it.name }}</span></div>
+                  <div class="tool-label">入参（模型点单原文）</div>
+                  <pre class="tool-args">{{ pretty(it.argsJson) }}</pre>
+                  <template v-if="it.result != null">
+                    <div class="tool-label">执行结果（回填给模型）</div>
+                    <div class="tool-result">{{ it.result }}</div>
+                  </template>
+                </div>
               </div>
+            </details>
+          </template>
+
+          <!-- 最终段：该跳思考 → 正文（思考字段优先取 timeline 兑底的 finalReasoning） -->
+          <template v-if="turn.final">
+            <details v-if="finalReasoning(turn)" class="think">
+              <summary><span class="dot"></span>思考过程 · {{ finalReasoning(turn).length }} 字</summary>
+              <div class="think-body md" v-md="finalReasoning(turn)"></div>
+            </details>
+            <div v-if="turn.final.pending" class="pending"><n-spin size="small" />思考中…</div>
+            <div v-else class="ai-content md" v-md="turn.final.content"></div>
+            <div v-if="!turn.final.pending && !turn.final.error && statsOf(turn.final).length" class="statbar">
+              <span v-for="s in statsOf(turn.final)" :key="s.label" class="stat" :class="{ warn: s.warn }" :title="s.title">
+                {{ s.label }} <b>{{ s.value }}</b>
+              </span>
+              <a v-if="turn.final.trace" class="detail-link" @click="goTrace(turn.final)"><luc-icon name="search" :size="12"/> 调用链</a>
             </div>
-          </details>
-
-          <div v-if="m.pending" class="pending"><n-spin size="small" />思考中…</div>
-          <div v-else class="ai-content md" v-md="m.content"></div>
-
-          <div v-if="!m.pending && !m.error && statsOf(m).length" class="statbar">
-            <span v-for="s in statsOf(m)" :key="s.label" class="stat" :class="{ warn: s.warn }" :title="s.title">
-              {{ s.label }} <b>{{ s.value }}</b>
-            </span>
-            <a v-if="m.trace" class="detail-link" @click="goTrace(i)"><luc-icon name="search" :size="12"/> 调用链</a>
-          </div>
-          <div v-if="m.error" class="msg-time">{{ m.createdAt }}</div>
+            <div v-if="turn.final.error" class="msg-time">{{ turn.final.createdAt }}</div>
+          </template>
         </div>
       </div>
     </div>
@@ -237,12 +220,36 @@ export const MessageFlow = {
   setup() {
     return { state, samples: ['帮我计算 12*(3+4) 再除以 2', '你有哪些工具可用？', '用一句话介绍你自己'] };
   },
+  computed: {
+    /** 轮次序列（user + 段序列 + 最终行），见 store.turnsOf。 */
+    turns() {
+      return turnsOf(state.messages);
+    },
+  },
   methods: {
     pretty(raw) {
       if (!raw) return '';
       try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
     },
-    toolNames(m) { return m.toolExecutions.map((t) => t.toolName).join(' · '); },
+    /** 最终跳思考：消息字段优先，缺了用 timeline 兑底的 turn.finalReasoning。 */
+    finalReasoning(turn) {
+      const m = turn.final || {};
+      return (m.reasoningContent && m.reasoningContent.trim()) ? m.reasoningContent : turn.finalReasoning;
+    },
+    /** 存根段的工具名列表（一跳可并行点多工具）。 */
+    itemsLabel(seg) {
+      return (seg.items || []).map((x) => x.name).join(' · ');
+    },
+    /** 段内第一个已回填的结果（summary 行预览）。 */
+    firstResult(seg) {
+      const it = (seg.items || []).find((x) => x.result != null);
+      return it ? it.result : '';
+    },
+    /** 结果摘要（summary 行的 → 预览）：过长截断、换行压平。 */
+    brief(result) {
+      const one = String(result || '').replace(/\s+/g, ' ').trim();
+      return one.length > 40 ? one.slice(0, 40) + '…' : one;
+    },
     statsOf(m) {
       const out = [];
       const u = m.usage || {};
@@ -255,9 +262,10 @@ export const MessageFlow = {
       if (m.finishReason) out.push({ label: 'finish', value: m.finishReason, warn: m.finishReason === 'length' });
       return out;
     },
-    goTrace(i) {
+    goTrace(finalRow) {
       state.view = 'trace';
-      state.focusIdx = i;
+      // trace 视图的节点序列来自 state.messages 过滤排序，这里传回原行下标用于定位
+      state.focusIdx = state.messages.indexOf(finalRow);
     },
     ask(s) { window.dispatchEvent(new CustomEvent('ask', { detail: s })); },
   },
@@ -282,15 +290,21 @@ export const Composer = {
       </div>
       <div class="composer-foot">
         <div class="cf-left">
-          <div class="agent-pick" v-if="state.agents.length">
+          <div class="agent-pick" v-if="state.agents.length && !state.currentSessionId">
             <span class="ico"><luc-icon name="bot" :size="15"/></span>
             <n-select :value="agentSel" :options="agentOptions" size="small" :consistent-menu-width="false"
                       @update:value="onAgent" />
           </div>
-          <span class="cf-chip" v-if="enabledToolCount"><luc-icon name="wrench" :size="12"/> {{ enabledToolCount }} 个工具已启用</span>
-          <span class="cf-chip" v-if="activeParams.length"><luc-icon name="settings" :size="12"/> {{ activeParams.length }} 项参数已覆盖</span>
+          <div class="agent-pick" v-if="state.channels.length">
+            <span class="ico"><luc-icon name="sparkles" :size="15"/></span>
+            <n-select :value="channelSel" :options="channelOptions" size="small" :consistent-menu-width="false"
+                      @update:value="onChannel" />
+          </div>
+          <span class="cf-chip" v-if="enabledToolCount || activeParams.length">
+            <luc-icon name="wrench" :size="12"/> {{ enabledToolCount }} 工具<template v-if="activeParams.length"> · {{ activeParams.length }} 参数覆盖</template>
+          </span>
         </div>
-        <div class="cf-right dim">{{ state.currentSessionId ? '会话 ' + state.currentSessionId.slice(0,8) : '新会话将自动创建' }}</div>
+        <div class="cf-right dim" v-if="state.currentSessionId">会话 {{ state.currentSessionId.slice(0,8) }}</div>
       </div>
     </div>
   `,
@@ -300,10 +314,27 @@ export const Composer = {
   },
   computed: {
     agentSel() {
-      return state.currentSessionId ? (state.currentAgentId || 'default') : state.newAgentId;
+      return state.newAgentId || 'default';
     },
     agentOptions() {
       return state.agents.map((a) => ({ label: a.name, value: a.id }));
+    },
+    /** 渠道·模型选择器的当前值（"channelId|model"；都空 = 默认渠道默认模型）。 */
+    channelSel() {
+      return (state.selectedChannelId || '') + '|' + (state.selectedModel || '');
+    },
+    /** 渠道·模型分组下拉：顶部的"默认渠道"项 + 每渠道一组模型。 */
+    channelOptions() {
+      const opts = [{ label: '默认渠道', value: '|' }];
+      state.channels.forEach((c) => {
+        opts.push({
+          type: 'group',
+          label: c.name + (c.defaultChannel ? ' ★' : ''),
+          key: c.id,
+          children: c.models.map((m) => ({ label: m, value: c.id + '|' + m })),
+        });
+      });
+      return opts;
     },
   },
   mounted() {
@@ -314,8 +345,14 @@ export const Composer = {
   },
   methods: {
     async onAgent(id) {
+      // 仅新会话可选 agent（创建时定型）；有会话时下拉不渲染，这里只写 newAgentId
       await switchAgent(id);
-      if (!state.currentSessionId) state.newAgentId = id;
+    },
+    onChannel(v) {
+      // "channelId|model" → 拆开存；每次请求级生效，随时可切
+      const idx = v.indexOf('|');
+      state.selectedChannelId = v.slice(0, idx);
+      state.selectedModel = v.slice(idx + 1);
     },
     async submit() {
       const t = this.text;

@@ -1,4 +1,4 @@
-package com.study.agent.chat.domain.model;
+package com.study.agent.chat.domain.model.entity;
 
 /**
  * 领域值对象：工具的功能说明书（协议里 tools 数组元素的 function 部分）。
