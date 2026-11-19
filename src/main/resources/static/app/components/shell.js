@@ -172,27 +172,28 @@ export const MessageFlow = {
         </div>
 
         <div class="msg ai" :class="{ error: turn.final && turn.final.error }">
-          <!-- 行动段：该跳思考（若有）→ 工具点单与结果，按发生顺序 -->
+          <!-- 行动段：该跳思考（若有）→ 工具点单与结果，按发生顺序；每工具一行摘要，点击展开详情 -->
           <template v-for="(seg, si) in turn.segments" :key="si">
             <details v-if="seg.reasoning && seg.reasoning.trim()" class="think" open>
               <summary><span class="dot"></span>思考过程 · {{ seg.reasoning.length }} 字</summary>
               <div class="think-body md" v-md="seg.reasoning"></div>
             </details>
-            <details class="toolset" open>
+            <details v-for="(it, ii) in seg.items" :key="ii" class="tool-line">
               <summary>
-                <span class="dot"></span>工具调用 · {{ itemsLabel(seg) }}
-                <span class="names" v-if="firstResult(seg)">→ {{ brief(firstResult(seg)) }}</span>
+                <luc-icon name="wrench" :size="12"/>
+                <span class="tool-line-name">{{ it.name }}</span>
+                <code class="tool-line-args">{{ oneLine(pretty(it.argsJson)) }}</code>
+                <span class="tool-line-arrow">→</span>
+                <span class="tool-line-result" v-if="it.result != null">{{ oneLine(String(it.result)) }}</span>
+                <span class="tool-line-result pending-hint" v-else>执行中…</span>
               </summary>
-              <div class="toolset-body">
-                <div v-for="(it, ii) in seg.items" :key="ii" class="tool-item">
-                  <div class="tool-head"><span class="tool-ico"><luc-icon name="wrench" :size="13"/></span><span class="tool-name">{{ it.name }}</span></div>
-                  <div class="tool-label">入参（模型点单原文）</div>
-                  <pre class="tool-args">{{ pretty(it.argsJson) }}</pre>
-                  <template v-if="it.result != null">
-                    <div class="tool-label">执行结果（回填给模型）</div>
-                    <div class="tool-result">{{ it.result }}</div>
-                  </template>
-                </div>
+              <div class="tool-line-detail">
+                <div class="tool-label">入参（模型点单原文）</div>
+                <pre class="tool-args">{{ pretty(it.argsJson) }}</pre>
+                <template v-if="it.result != null">
+                  <div class="tool-label">执行结果（回填给模型）</div>
+                  <div class="tool-result">{{ it.result }}</div>
+                </template>
               </div>
             </details>
           </template>
@@ -213,9 +214,11 @@ export const MessageFlow = {
                 </details>
                 <div v-if="seg.streamContent" class="stream-note" v-text="seg.streamContent"></div>
                 <div v-for="(it, ii) in seg.items" :key="'fi' + ii" class="stream-tool">
-                  <luc-icon name="wrench" :size="12" /> {{ it.name }}
+                  <luc-icon name="wrench" :size="12" />
+                  <span class="tool-line-name">{{ it.name }}</span>
+                  <code class="tool-line-args" v-if="it.argsJson">{{ oneLine(pretty(it.argsJson)) }}</code>
                   <span class="stream-tool-state" :class="it.state">{{ it.state === 'running' ? '执行中…' : it.state === 'failed' ? '失败' : '完成' }}</span>
-                  <span v-if="it.result" class="stream-tool-result">{{ String(it.result).slice(0, 60) }}</span>
+                  <span v-if="it.result" class="tool-line-result">{{ oneLine(String(it.result)) }}</span>
                 </div>
               </template>
               <details v-if="turn.final.curReasoning" class="think" open>
@@ -294,6 +297,11 @@ export const MessageFlow = {
     brief(result) {
       const one = String(result || '').replace(/\s+/g, ' ').trim();
       return one.length > 40 ? one.slice(0, 40) + '…' : one;
+    },
+    /** 工具行内联摘要：换行压平 + 截断（参数/结果单行展示用）。 */
+    oneLine(text) {
+      const one = String(text || '').replace(/\s+/g, ' ').trim();
+      return one.length > 70 ? one.slice(0, 70) + '…' : one;
     },
     statsOf(m) {
       const out = [];

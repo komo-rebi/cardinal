@@ -454,3 +454,21 @@ body {
 .stream-tool-state.failed { color: #d05050; }
 .stream-tool-result { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; }
 .stream-note { font-size: 13px; color: var(--muted); padding: 2px 4px; }
+
+/* 工具行（单行摘要叙事流）：名称+参数+结果一行内联，点击展开完整详情 */
+.tool-line { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0; background: transparent; }
+.tool-line summary { display: flex; align-items: center; gap: 7px; padding: 5px 10px; cursor: pointer;
+  list-style: none; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.tool-line summary::-webkit-details-marker { display: none; }
+.tool-line summary:hover { background: rgba(128,128,128,.06); }
+.tool-line-name { color: var(--fg, inherit); font-weight: 600; flex-shrink: 0; }
+.tool-line-args { font-family: var(--mono, monospace); font-size: 11.5px; opacity: .7;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tool-line-arrow { flex-shrink: 0; opacity: .5; }
+.tool-line-result { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; min-width: 0; }
+.tool-line-result.pending-hint { color: var(--accent); opacity: 1; }
+.tool-line-detail { padding: 6px 12px 10px; border-top: 1px dashed var(--line); }
+.stream-tool { display: flex; align-items: center; gap: 7px; padding: 5px 10px; margin: 4px 0;
+  border: 1px dashed var(--line); border-radius: 8px; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.stream-tool .tool-line-args { flex-shrink: 1; }
+.stream-tool .tool-line-result { flex: 1; }
