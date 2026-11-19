@@ -26,6 +26,54 @@ const PHASE_ICON = {
   assistant_saved: 'database',
 };
 
+/**
+ * 流式 chunk 拼接 → 重组为非流式形态的完整应答（学习对照：这就是服务端非流式时替你攒好的成品）。
+ * 逐块取 delta 增量拼接；tool_calls 按 index 拼（兼容一次全量与碎片渐进两种形态）。
+ */
+function assembleStreamResponse(raw) {
+  const out = { model: null,
+    message: { role: 'assistant', reasoning_content: null, content: null, tool_calls: null },
+    finish_reason: null, usage: null };
+  const args = {};
+  const calls = {};
+  for (const line of String(raw).split('\n')) {
+    const s = line.trim();
+    if (!s.startsWith('data:') || s.includes('[DONE]')) continue;
+    try {
+      const c = JSON.parse(s.slice(5).trim());
+      if (!out.model && c.model) out.model = c.model;
+      const ch = c.choices && c.choices[0];
+      if (ch) {
+        const d = ch.delta || {};
+        if (typeof d.reasoning_content === 'string') out.message.reasoning_content = (out.message.reasoning_content || '') + d.reasoning_content;
+        if (typeof d.content === 'string') out.message.content = (out.message.content || '') + d.content;
+        for (const tc of d.tool_calls || []) {
+          const i = tc.index || 0;
+          calls[i] = calls[i] || { id: null, name: null };
+          if (tc.id) calls[i].id = tc.id;
+          if (tc.function && tc.function.name) calls[i].name = tc.function.name;
+          if (tc.function && typeof tc.function.arguments === 'string') args[i] = (args[i] || '') + tc.function.arguments;
+        }
+        if (ch.finish_reason) out.finish_reason = ch.finish_reason;
+      }
+      if (c.usage) out.usage = c.usage;
+    } catch { /* 坏行跳过不炸 */ }
+  }
+  const idxs = Object.keys(calls).sort();
+  if (idxs.length) {
+    out.message.tool_calls = idxs.map(i => ({ id: calls[i].id, type: 'function',
+      function: { name: calls[i].name, arguments: args[i] || '' } }));
+  }
+  if (!out.message.reasoning_content) delete out.message.reasoning_content;
+  if (out.message.content == null && !out.message.tool_calls) delete out.message.content;
+  if (!out.message.tool_calls) delete out.message.tool_calls;
+  return out;
+}
+
+function isStreamBody(raw) {
+  return typeof raw === 'string' && (raw.startsWith('data:') || raw.includes('\ndata:'));
+}
+
 export const TraceView = {
   template: `
     <div class="trace-view">
@@ -75,10 +123,11 @@ export const TraceView = {
               <template v-if="e.phase === 'llm_call' && traceOf(e)">
                 <div class="llm-tabs">
                   <button class="llm-tab" :class="{ on: tabFor(e, ti) === 'req' }" @click="setTab(e, ti, 'req')">请求</button>
-                  <button class="llm-tab" :class="{ on: tabFor(e, ti) === 'resp' }" @click="setTab(e, ti, 'resp')">应答</button>
+                  <button class="llm-tab" :class="{ on: tabFor(e, ti) === 'resp' }" @click="setTab(e, ti, 'resp')">应答（重组）</button>
+                  <button v-if="isStream(e)" class="llm-tab" :class="{ on: tabFor(e, ti) === 'raw' }" @click="setTab(e, ti, 'raw')">chunk 原文</button>
                   <button class="llm-tab copy" @click="copyStep(e)">复制</button>
                 </div>
-                <pre>{{ tabFor(e, ti) === 'resp' ? respJson(e) : reqJson(e) }}</pre>
+                <pre>{{ respPane(e, ti) }}</pre>
               </template>
               <pre v-else>{{ detailText(e) }}</pre>
             </details>
@@ -171,7 +220,23 @@ export const TraceView = {
     },
     respJson(e) {
       const t = this.traceOf(e);
-      return t && t.responseBody ? prettyJson(t.responseBody) : '（无应答数据）';
+      if (!t || !t.responseBody) return '（无应答数据）';
+      // 流式 chunk 拼接 → 重组为完整应答（与非流式形态对齐）；标准 JSON 原样展示
+      return isStreamBody(t.responseBody) ? prettyJson(assembleStreamResponse(t.responseBody)) : prettyJson(t.responseBody);
+    },
+    isStream(e) {
+      const t = this.traceOf(e);
+      return !!(t && isStreamBody(t.responseBody));
+    },
+    /** 应答窗格：req→请求；resp→重组视图；raw→chunk 原文（仅流式有） */
+    respPane(e, ti) {
+      const tab = this.tabFor(e, ti);
+      if (tab === 'req') return this.reqJson(e);
+      if (tab === 'raw') {
+        const t = this.traceOf(e);
+        return t && t.responseBody ? prettyJson(t.responseBody) : '（无应答数据）';
+      }
+      return this.respJson(e);
     },
     /** 条目原文：模型调用拆请求/响应两段；其余原样（JSON 美化）。 */
     detailText(e) {
