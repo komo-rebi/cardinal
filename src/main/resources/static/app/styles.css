@@ -444,3 +444,13 @@ body {
 /* 步臻状态徽章（成功/失败） */
 .tl-chip.status.ok { background: #dafbe1; border-color: #b3ecbe; color: #1a7f37; }
 .tl-chip.status.fail { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+
+/* 流式分段：工具行（实时进度，完成后由正式 toolset 模板接管） */
+.stream-tool { display: flex; align-items: center; gap: 7px; padding: 6px 10px; margin: 4px 0;
+  border: 1px dashed var(--line); border-radius: 8px; font-size: 13px; color: var(--muted); }
+.stream-tool-state { font-size: 12px; }
+.stream-tool-state.running { color: var(--accent); }
+.stream-tool-state.done { color: var(--ok, #2e9e5b); }
+.stream-tool-state.failed { color: #d05050; }
+.stream-tool-result { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; }
+.stream-note { font-size: 13px; color: var(--muted); padding: 2px 4px; }

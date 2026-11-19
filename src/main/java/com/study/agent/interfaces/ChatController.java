@@ -6,10 +6,12 @@ import com.study.agent.chat.domain.model.valueobj.LlmCallTrace;
 import com.study.agent.chat.domain.model.valueobj.SessionUsage;
 import com.study.agent.chat.domain.model.valueobj.Usage;
 import com.study.agent.chat.application.ChatAppService;
+import com.study.agent.chat.application.ChatEvent;
 import com.study.agent.chat.domain.port.ChatSessionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,11 +20,14 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 多轮对话 HTTP 入口：POST /api/chat（带 sessionId 自动携带历史；不带则新建会话）。
@@ -37,6 +42,12 @@ public class ChatController {
 
     private static final Logger log = LoggerFactory.getLogger(ChatController.class);
     private static final int UPSTREAM_ERROR_STATUS = HttpStatus.BAD_GATEWAY.value();
+    /** SSE 专用线程池：循环在后台线程跑，事件逐个推给 emitter；daemon 保证进程可退。 */
+    private static final ExecutorService SSE_POOL = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "chat-sse");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final ChatAppService chatService;
     private final ChatSessionRepository store;
@@ -141,6 +152,48 @@ public class ChatController {
             int httpStatus,
             long elapsedMillis
     ) {
+    }
+
+    /**
+     * SSE 流式端点：同一编排，事件逐个推给前端（事件化改造的第二个订阅者）。
+     *
+     * 【协议】data 每行一个 JSON（ChatEvent 序列化，自带 type 字段），按 type 分发；
+     * 最后一条是 agent_completed（含完整 AskResult）或 agent_failed，随后 emitter 关闭。
+     * 【同步端点不动】/api/chat 保持原样（前端零改动），两个订阅者互不干扰。
+     */
+    @PostMapping(value = "/api/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(@RequestBody AskRequest request) {
+        if (request == null || request.message() == null || request.message().isBlank()) {
+            throw new IllegalArgumentException("message 不能为空");
+        }
+        SseEmitter emitter = new SseEmitter(300_000L);
+        SSE_POOL.execute(() -> {
+            try {
+                ChatAppService.AskResult result = chatService.askInSession(request.message(), toOptions(request),
+                        request.sessionId(), request.userId(),
+                        event -> {
+                            try {
+                                emitter.send(SseEmitter.event().name("chat")
+                                        .data(mapper.writeValueAsString(event), MediaType.APPLICATION_JSON));
+                            } catch (Exception e) {
+                                log.warn("[sse] 推送失败（客户端可能已断开）: {}", e.getMessage());
+                            }
+                        });
+                emitter.complete();
+            } catch (Exception e) {
+                // 编排异常（渠道404/LLM失败等）：补发 agent_failed 让前端能渲染错误，再正常关闭
+                log.error("[sse] 流式提问失败: {}", e.getMessage());
+                try {
+                    emitter.send(SseEmitter.event().name("chat")
+                            .data(mapper.writeValueAsString(new ChatEvent.AgentFailed(e.getMessage())),
+                                    MediaType.APPLICATION_JSON));
+                } catch (Exception ignore) {
+                    // 客户端已断开，无需再推
+                }
+                emitter.complete();
+            }
+        });
+        return emitter;
     }
 
     @PostMapping("/api/chat")

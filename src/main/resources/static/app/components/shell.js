@@ -174,11 +174,11 @@ export const MessageFlow = {
         <div class="msg ai" :class="{ error: turn.final && turn.final.error }">
           <!-- 行动段：该跳思考（若有）→ 工具点单与结果，按发生顺序 -->
           <template v-for="(seg, si) in turn.segments" :key="si">
-            <details v-if="seg.reasoning && seg.reasoning.trim()" class="think">
+            <details v-if="seg.reasoning && seg.reasoning.trim()" class="think" open>
               <summary><span class="dot"></span>思考过程 · {{ seg.reasoning.length }} 字</summary>
               <div class="think-body md" v-md="seg.reasoning"></div>
             </details>
-            <details class="toolset">
+            <details class="toolset" open>
               <summary>
                 <span class="dot"></span>工具调用 · {{ itemsLabel(seg) }}
                 <span class="names" v-if="firstResult(seg)">→ {{ brief(firstResult(seg)) }}</span>
@@ -199,12 +199,32 @@ export const MessageFlow = {
 
           <!-- 最终段：该跳思考 → 正文（思考字段优先取 timeline 兑底的 finalReasoning） -->
           <template v-if="turn.final">
-            <details v-if="finalReasoning(turn)" class="think">
+            <details v-if="finalReasoning(turn)" class="think" open>
               <summary><span class="dot"></span>思考过程 · {{ finalReasoning(turn).length }} 字</summary>
               <div class="think-body md" v-md="finalReasoning(turn)"></div>
             </details>
-            <div v-if="turn.final.pending" class="pending"><n-spin size="small" />思考中…</div>
-            <div v-else class="ai-content md" v-md="turn.final.content"></div>
+            <div v-if="turn.final.pending" class="pending"><n-spin size="small" />{{ turn.final.progress || '思考中…' }}</div>
+            <!-- 流式分段：已完成跳（思考段+工具行，结构对齐回放渲染）→ 当前跳缓冲（思考流式 → 正文打字机） -->
+            <template v-if="turn.final.pending">
+              <template v-for="(seg, si) in (turn.final.segments || [])" :key="'fs' + si">
+                <details v-if="seg.reasoning" class="think" open>
+                  <summary><span class="dot"></span>思考 · {{ seg.reasoning.length }} 字</summary>
+                  <div class="think-body md" v-text="seg.reasoning"></div>
+                </details>
+                <div v-if="seg.streamContent" class="stream-note" v-text="seg.streamContent"></div>
+                <div v-for="(it, ii) in seg.items" :key="'fi' + ii" class="stream-tool">
+                  <luc-icon name="wrench" :size="12" /> {{ it.name }}
+                  <span class="stream-tool-state" :class="it.state">{{ it.state === 'running' ? '执行中…' : it.state === 'failed' ? '失败' : '完成' }}</span>
+                  <span v-if="it.result" class="stream-tool-result">{{ String(it.result).slice(0, 60) }}</span>
+                </div>
+              </template>
+              <details v-if="turn.final.curReasoning" class="think" open>
+                <summary><span class="dot"></span>思考中 · {{ turn.final.curReasoning.length }} 字</summary>
+                <div class="think-body md" v-text="turn.final.curReasoning"></div>
+              </details>
+              <div v-if="turn.final.curContent" class="ai-content streaming" v-text="turn.final.curContent"></div>
+            </template>
+            <div v-if="!turn.final.pending" class="ai-content md" v-md="turn.final.content"></div>
             <div v-if="!turn.final.pending && !turn.final.error && statsOf(turn.final).length" class="statbar">
               <span v-for="s in statsOf(turn.final)" :key="s.label" class="stat" :class="{ warn: s.warn }" :title="s.title">
                 {{ s.label }} <b>{{ s.value }}</b>

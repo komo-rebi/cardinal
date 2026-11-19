@@ -14,4 +14,17 @@ public interface ChatClient {
 
     /** 发起一次模型调用，返回完整产出（返回两类之一 + 计费原材料 + 协议原文）。同步阻塞。 */
     LlmReply complete(LlmRequest request);
+
+    /**
+     * 流式调用：边生成边逐块回调 onDelta，最终仍返回与 complete 一致的完整产出。
+     * delta.kind: "reasoning"（思考增量）| "content"（正文增量）；点单（tool_calls）不回调。
+     * 默认实现回退非流式（不支持的协议/实现自动降级，调用方无感）。
+     */
+    default LlmReply completeStream(LlmRequest request, java.util.function.Consumer<LlmDelta> onDelta) {
+        return complete(request);
+    }
+
+    /** 一个流式增量块：kind = reasoning | content。 */
+    record LlmDelta(String kind, String text) {
+    }
 }

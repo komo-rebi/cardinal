@@ -354,20 +354,102 @@ export async function send(text) {
   state.sending = true;
 
   const requestTime = nowTime();
-  // 乐观插入：user 消息立即上屏；assistant 占位等回复
+  // 乐观插入：user 消息立即上屏；assistant 占位等回复（segments 流式分段，结构对齐回放渲染）
   state.messages.push({ role: 'user', content: message, createdAt: requestTime });
   const pendingIdx = state.messages.length;
-  state.messages.push({ role: 'assistant', content: '', pending: true, createdAt: requestTime });
+  state.messages.push({ role: 'assistant', content: '', pending: true, progress: '思考中…',
+    segments: [], curHop: 0, curReasoning: '', curContent: '', createdAt: requestTime });
 
   const payload = { sessionId: state.currentSessionId, message, ...collectParams() };
   if (!state.currentSessionId) payload.agentId = state.newAgentId;
 
+  // 占位行状态：按跳分段渲染（段 = 该跳思考 + 工具卡，结构同回放），当前跳缓冲另列
+  const m = state.messages[pendingIdx];
+  const setProgress = (t) => { m.progress = t; };
+  // 跳边界：把上一跳缓冲固化为段（thinking/正文并入该段，工具卡已由 tool_call_started 建段）
+  const flushSeg = (hop) => {
+    if (m.curReasoning || m.curContent) {
+      m.segments.push({ kind: 'action', hop, reasoning: m.curReasoning || null,
+        streamContent: m.curContent || null, items: [] });
+      m.curReasoning = ''; m.curContent = '';
+    }
+  };
+
   try {
-    const data = await api.chat(payload);
-    const m = state.messages[pendingIdx];
-    Object.assign(m, {
+    const last = await api.chatStream(payload, (ev) => {
+      switch (ev.type) {
+        case 'ask_started':
+          // 新会话首条：sessionId 立即回写（不等整轮结束，侧栏/续聊立即可用）
+          if (ev.sessionId && !state.currentSessionId) {
+            state.currentSessionId = ev.sessionId;
+            state.currentAgentId = state.newAgentId;
+          }
+          break;
+        case 'message_delta':
+          // token 级打字机：跨跳先固化上一跳段，再追加当前跳缓冲
+          if (m.curHop !== ev.hop) { flushSeg(m.curHop); m.curHop = ev.hop; }
+          if (ev.deltaKind === 'reasoning') {
+            m.curReasoning += ev.text;
+            setProgress('思考中…');
+          } else {
+            m.curContent += ev.text;
+            setProgress('生成回答中…');
+          }
+          break;
+        case 'tool_call_started': {
+          // 同跳并行点单 → 并入同段；新跳首个工具 → 当前缓冲（点单前思考）并入建段
+          const lastSeg = m.segments[m.segments.length - 1];
+          const item = { callId: ev.toolCallId, name: ev.toolName, argsJson: ev.argumentsJson, result: null, state: 'running' };
+          if (lastSeg && lastSeg.hop === ev.hop) {
+            lastSeg.items.push(item);
+          } else {
+            m.segments.push({ kind: 'action', hop: ev.hop, reasoning: m.curReasoning || null,
+              streamContent: m.curContent || null, items: [item] });
+            m.curReasoning = ''; m.curContent = '';
+          }
+          setProgress(`调用工具 ${ev.toolName}…`);
+          break;
+        }
+        case 'tool_call_completed': {
+          const seg = m.segments[m.segments.length - 1];
+          const it = seg && (seg.items.find((x) => x.callId === ev.toolCallId) || seg.items[seg.items.length - 1]);
+          if (it) { it.result = ev.resultPreview; it.state = ev.failed ? 'failed' : 'done'; }
+          setProgress(`工具 ${ev.toolName} ${ev.failed ? '失败，重试/继续…' : '完成'}`);
+          break;
+        }
+        case 'message_completed':
+          // 跳边界由 message_delta/tool_call_* 的 hop 判断惰性固化，这里只更新进度文案
+          setProgress(ev.kind === 'tool_calls' ? `第 ${ev.hop} 跳：模型点单中…` : `第 ${ev.hop} 跳：生成回答中…`);
+          break;
+        case 'tool_call_started':
+          setProgress(`调用工具 ${ev.toolName}…`);
+          break;
+        case 'tool_call_completed':
+          setProgress(`工具 ${ev.toolName} ${ev.failed ? '失败，重试/继续…' : '完成'}`);
+          break;
+        case 'budget_exceeded':
+          setProgress(`已达工具循环上限（${ev.maxRounds} 跳），收尾中…`);
+          break;
+        case 'agent_failed':
+          throw new Error(ev.message);
+        default:
+          break;
+      }
+    });
+
+    if (!last || last.type !== 'agent_completed') {
+      throw new Error('流意外结束：' + (last ? last.type : '无事件'));
+    }
+    const data = last.result;
+    const mf = state.messages[pendingIdx];
+    Object.assign(mf, {
       content: data.reply,
       pending: false,
+      progress: null,
+      segments: null,
+      curHop: 0,
+      curReasoning: null,
+      curContent: null,
       reasoningContent: data.reasoningContent,
       requestedModel: data.requestedModel,
       servedModel: data.servedModel,
@@ -388,6 +470,10 @@ export async function send(text) {
     Object.assign(state.messages[pendingIdx], {
       content: '出错了：' + err.message,
       pending: false,
+      progress: null,
+      segments: null,
+      curReasoning: null,
+      curContent: null,
       error: true,
       createdAt: nowTime(),
     });

@@ -125,12 +125,12 @@ public class ChatAppService {
 
     /** 一次性调用（CLI 用）：不入库，人设取内置默认 agent。 */
     public AskResult ask(String userInput) {
-        return runConversation(userInput, AskOptions.defaults(), memorySession(), store.findDefaultSystemPrompt(), null);
+        return runConversation(userInput, AskOptions.defaults(), memorySession(), store.findDefaultSystemPrompt(), null, null);
     }
 
     /** 一次性调用（CLI 用，带参数）：不入库。 */
     public AskResult ask(String userInput, AskOptions options) {
-        return runConversation(userInput, options, memorySession(), store.findDefaultSystemPrompt(), null);
+        return runConversation(userInput, options, memorySession(), store.findDefaultSystemPrompt(), null, null);
     }
 
     /**
@@ -138,6 +138,15 @@ public class ChatAppService {
      * 保存失败不拦住对话：回复照常返回，错误进日志——存储故障不该让消息丢在界面上。
      */
     public AskResult askInSession(String userInput, AskOptions options, String sessionId, String userId) {
+        return askInSession(userInput, options, sessionId, userId, null);
+    }
+
+    /**
+     * 会话式调用 + 事件订阅（SSE 用）：sink 非空时循环边跑边发事件；
+     * 同步调用方传 null，行为与事件化前完全一致。
+     */
+    public AskResult askInSession(String userInput, AskOptions options, String sessionId, String userId,
+                                  java.util.function.Consumer<ChatEvent> sink) {
         String uid = normalizeUser(userId);
         boolean newSession = sessionId == null || sessionId.isBlank();
         if (!newSession) {
@@ -154,11 +163,14 @@ public class ChatAppService {
                 : binding.systemPrompt();
         Session session = loadSession(sid);
         log.info("[chat] 提问: {}, 会话={}, 树上已有 {} 个节点", abbreviate(userInput, 80), sid, session.nodes().size());
-        return runConversation(userInput, options, session, systemPrompt, sid);
+        return runConversation(userInput, options, session, systemPrompt, sid, sink);
     }
 
     /**
      * 一次提问的完整编排（会话式与 CLI 共用同一实现；sessionId 为 null = 纯内存不落库）。
+     *
+     * 【事件化】循环只广播事件（ChatEvent），timeline 是 TimelineCollector 订阅事件的产物；
+     * sink 非空时事件同时推给外部订阅者（SSE）。树持久化保持循环内逐节点落库（树是真源，不变）。
      *
      * 循环出口（三选一，必有其一）：
      *   a. 模型说话（TextAnswer）→ 入树，本轮结束；
@@ -166,7 +178,15 @@ public class ChatAppService {
      *   c. 模型点单且预算内 → 执行工具、结果回树，进入下一跳。
      */
     private AskResult runConversation(String userInput, AskOptions options, Session session,
-                                      String systemPrompt, String sessionId) {
+                                      String systemPrompt, String sessionId, java.util.function.Consumer<ChatEvent> sink) {
+        // 事件订阅链：timeline 收集器永远在（同步结果靠它）；外部 sink 可选
+        List<java.util.function.Consumer<ChatEvent>> sinks = new ArrayList<>();
+        TimelineCollector collector = new TimelineCollector();
+        sinks.add(collector);
+        if (sink != null) {
+            sinks.add(sink);
+        }
+
         // ⓪ 渠道解析：channelId 空用默认；不存在则 404
         LlmChannel channel = resolveChannel(options.channelId());
         String model = isBlank(options.model()) ? channel.defaultModel() : options.model();
@@ -177,9 +197,7 @@ public class ChatAppService {
         // ① 用户输入入树（挂当前 leaf 下；新会话 null = 树根）
         SessionNode.UserInput userNode = session.appendUserInput(session.leaf(), userInput);
         persist(sessionId, userNode, null);
-        List<TimelineEntry> timeline = new ArrayList<>();
-        timeline.add(TimelineEntry.now("user_in", "用户提问入库", TimelineEntry.DB,
-                "chat_message 表（user 行）", null));
+        emit(sinks, new ChatEvent.AskStarted(sessionId, userInput, model, channel.name()));
 
         // ② 工具说明书：注册表取启用集 → agent 白名单过滤（agent 缺失/无白名单 = 全部放行）
         List<Tool> enabledTools = filterByAgent(toolRegistry.enabledTools(), session.agentId());
@@ -194,18 +212,21 @@ public class ChatAppService {
         int hops = 0;
         while (true) {
             hops++;
-            reply = chatClient.complete(buildRequest(model, systemPrompt, session, options, toolsForRequest));
+            final int hopNow = hops;
+            reply = chatClient.completeStream(
+                    buildRequest(model, systemPrompt, session, options, toolsForRequest),
+                    delta -> emit(sinks, new ChatEvent.MessageDelta(hopNow, delta.kind(), delta.text())));
             usage = Usage.of(model, reply);
-            timeline.add(TimelineEntry.nowAt("llm_call_" + hops, "user_in", "llm_call",
-                    "模型调用 #" + hops, TimelineEntry.MEMORY,
-                    "随响应返回前端 + 应用日志（请求原文在 trace_json 列）", toJsonSafe(reply.trace())));
+            emit(sinks, new ChatEvent.MessageCompleted(hops,
+                    reply.response() instanceof LlmResponse.ToolCallRequest ? "tool_calls" : "text",
+                    reply.finishReason(), toJsonSafe(reply.trace())));
             log.info("[chat] 第 {} 跳: finishReason={}, usage={}", hops, reply.finishReason(), usage);
 
             // 出口 a：模型说话 → 入树，结束
             if (!(reply.response() instanceof LlmResponse.ToolCallRequest callRequest)) {
                 SessionNode.LlmCall finalNode = session.appendLlmCall(parentId, reply.response(), usage,
                         toJsonSafe(reply.trace()));
-                persist(sessionId, finalNode, displayJsonFor(toolExecutions, timeline, systemPrompt));
+                persist(sessionId, finalNode, displayJsonFor(toolExecutions, collector.timeline(), systemPrompt));
                 parentId = finalNode.nodeId();
                 break;
             }
@@ -219,6 +240,7 @@ public class ChatAppService {
             // 出口 b：达到工具循环预算 → 不执行，回填上限提示（协议上点单必须有结果，回填保配对完整）
             if (hops > POLICY.maxToolRounds()) {
                 log.warn("[chat] 工具循环已达上限 {}，剩余点单不再执行", POLICY.maxToolRounds());
+                emit(sinks, new ChatEvent.BudgetExceeded(hops, POLICY.maxToolRounds()));
                 for (ToolCall call : callRequest.calls()) {
                     SessionNode.ToolResult r = session.appendToolResult(parentId, call.id(), call.name(),
                             call.argumentsJson(), "（已达工具循环上限 " + POLICY.maxToolRounds() + "，本轮不再执行工具）", true);
@@ -230,6 +252,7 @@ public class ChatAppService {
 
             // 出口 c：逐单执行工具（失败也回填——失败原因就是结果，模型看得见才能自纠）
             for (ToolCall call : callRequest.calls()) {
+                emit(sinks, new ChatEvent.ToolCallStarted(hops, call.id(), call.name(), call.argumentsJson()));
                 Tool tool = enabledTools.stream()
                         .filter(t -> t.definition().name().equals(call.name()))
                         .findFirst().orElse(null);
@@ -255,19 +278,18 @@ public class ChatAppService {
                 parentId = resultNode.nodeId();
                 toolExecutions.add(new ToolExecution(call.name(), call.argumentsJson(), result));
                 log.info("[chat] 工具回填: {}({}) -> {}", call.name(), call.id(), abbreviate(result, 200));
-                // 时间线 detail = 本工具的点单+结果（JSON 结构化，前端弹窗直接美化展示；老数据为 null 显示「无数据」）
-                timeline.add(TimelineEntry.nowAt("tool_exec_" + hops, "llm_call_" + hops, "tool_exec",
-                        "工具执行 " + call.name(),
-                        TimelineEntry.DB, "chat_message 表（点单行 + 结果行，各一条）",
+                // detail = 本工具的点单+结果（JSON 结构化，前端弹窗直接美化展示；老数据为 null 显示「无数据」）
+                emit(sinks, new ChatEvent.ToolCallCompleted(hops, call.name(), failed,
+                        abbreviate(result, 200),
                         toJsonSafe(new ToolExecution(call.name(), call.argumentsJson(), result))));
             }
         }
 
-        // ④ 汇总返回（usage/finishReason/思考过程都来自最后一跳）
+        // ④ 汇总返回（usage/finishReason/思考过程都来自最后一跳）：timeline = collector 的订阅产物
         ChatSessionRepository.AgentBinding binding = sessionId == null ? null : store.findBinding(sessionId);
-        timeline.add(TimelineEntry.now("assistant_saved", "AI 回复入库", TimelineEntry.DB,
-                "chat_message 表（assistant 行：正文 + 计费）", null));
-        return new AskResult(
+        emit(sinks, new ChatEvent.AssistantSaved(parentId));
+        List<TimelineEntry> timeline = collector.timeline();
+        ChatAppService.AskResult result = new AskResult(
                 sessionId,
                 reply.content(),
                 model,
@@ -284,6 +306,19 @@ public class ChatAppService {
                 toolExecutions,
                 List.copyOf(timeline),
                 parentId);
+        emit(sinks, new ChatEvent.AgentCompleted(result));
+        return result;
+    }
+
+    /** 事件发射：订阅者异常不炸循环（观察者故障不该影响做事）。 */
+    private void emit(List<java.util.function.Consumer<ChatEvent>> sinks, ChatEvent event) {
+        for (java.util.function.Consumer<ChatEvent> s : sinks) {
+            try {
+                s.accept(event);
+            } catch (Exception e) {
+                log.warn("[chat] 事件订阅者异常: {}", e.getMessage());
+            }
+        }
     }
 
     /** 渠道解析：id 空 → 默认渠道；不存在 → 404。 */

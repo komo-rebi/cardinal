@@ -134,6 +134,135 @@ public class OpenAiCompatChatClient implements ChatClient {
         }
     }
 
+    /**
+     * 流式调用：请求体加 stream=true，SSE 逐块解析（delta），逐块回调，终了组装与非流式一致的 LlmReply。
+     *
+     * 【协议】每个 chunk = data: {choices:[{delta:{...}, finish_reason}], usage?}，以 data: [DONE] 结尾；
+     * delta 里 reasoning_content / content 是增量文本，tool_calls 是按 index 增量拼接的片段。
+     * 【trace】响应原文无法是单个 JSON——如实存全部原始 data 行拼接（学习项目原则：协议原文可回放）。
+     */
+    @Override
+    public LlmReply completeStream(LlmRequest request, java.util.function.Consumer<LlmDelta> onDelta) {
+        String url = endpoint.baseUrl() + PATH_CHAT_COMPLETIONS;
+        ObjectNode root = buildRequestBody(request);
+        root.put("stream", true);
+        // 要 usage 必须显式声明（OpenAI 协议）：不支持该字段的厂商只是忽略，无副作用
+        root.putObject("stream_options").put("include_usage", true);
+        String requestBody;
+        try {
+            requestBody = json.writeValueAsString(root);
+        } catch (IOException e) {
+            throw new IllegalStateException("序列化请求体失败", e);
+        }
+        log.info("[llm-stream] 请求开始: model={}, messages={}条", request.model(), request.messages().size());
+
+        long startMillis = System.currentTimeMillis();
+        try {
+            HttpResponse<java.util.stream.Stream<String>> httpResponse = httpClient.send(
+                    buildHttpRequest(url, requestBody), HttpResponse.BodyHandlers.ofLines());
+            int status = httpResponse.statusCode();
+            if (status < 200 || status >= 300) {
+                String body = httpResponse.body().reduce("", (a, b) -> a + "\n" + b);
+                log.error("[llm-stream] 上游返回非 2xx: HTTP {}, body={}", status, body);
+                throw new IllegalStateException("LLM 返回非 2xx: HTTP " + status + ", body=" + preview(body));
+            }
+
+            StringBuilder content = new StringBuilder();
+            StringBuilder reasoning = new StringBuilder();
+            StringBuilder rawChunks = new StringBuilder();
+            java.util.Map<Integer, StringBuilder> callArgs = new java.util.LinkedHashMap<>();
+            java.util.Map<Integer, String> callIds = new java.util.LinkedHashMap<>();
+            java.util.Map<Integer, String> callNames = new java.util.LinkedHashMap<>();
+            String finishReason = null;
+            String servedModel = null;
+            Integer promptTokens = null, completionTokens = null, totalTokens = null, reasoningTokens = null;
+
+            var it = httpResponse.body().iterator();
+            while (it.hasNext()) {
+                String line = it.next().strip();
+                if (line.isEmpty() || !line.startsWith("data:")) {
+                    continue; // SSE 注释/空行跳过
+                }
+                String payload = line.substring(5).strip();
+                if ("[DONE]".equals(payload)) {
+                    rawChunks.append("data: [DONE]");
+                    break;
+                }
+                rawChunks.append(line).append('\n');
+                JsonNode chunk = json.readTree(payload);
+                if (servedModel == null) {
+                    servedModel = chunk.path(FIELD_MODEL).asText(null);
+                }
+                JsonNode choice = chunk.path(FIELD_CHOICES).path(0);
+                if (!choice.isMissingNode()) {
+                    JsonNode delta = choice.path("delta");
+                    JsonNode reasoningNode = delta.path(FIELD_REASONING_CONTENT);
+                    if (reasoningNode.isTextual() && !reasoningNode.asText().isEmpty()) {
+                        reasoning.append(reasoningNode.asText());
+                        onDelta.accept(new LlmDelta("reasoning", reasoningNode.asText()));
+                    }
+                    JsonNode contentNode = delta.path(FIELD_CONTENT);
+                    if (contentNode.isTextual() && !contentNode.asText().isEmpty()) {
+                        content.append(contentNode.asText());
+                        onDelta.accept(new LlmDelta("content", contentNode.asText()));
+                    }
+                    // tool_calls 增量：按 index 拼 arguments（id/name 只在首块出现）
+                    for (JsonNode tc : delta.path(FIELD_TOOL_CALLS)) {
+                        int idx = tc.path("index").asInt(0);
+                        if (tc.hasNonNull(FIELD_ID)) {
+                            callIds.putIfAbsent(idx, tc.path(FIELD_ID).asText());
+                        }
+                        JsonNode fn = tc.path(FIELD_FUNCTION);
+                        if (fn.hasNonNull(FIELD_NAME)) {
+                            callNames.putIfAbsent(idx, fn.path(FIELD_NAME).asText());
+                        }
+                        if (fn.hasNonNull(FIELD_ARGUMENTS)) {
+                            callArgs.computeIfAbsent(idx, k -> new StringBuilder()).append(fn.path(FIELD_ARGUMENTS).asText());
+                        }
+                    }
+                    if (choice.hasNonNull(FIELD_FINISH_REASON)) {
+                        finishReason = choice.path(FIELD_FINISH_REASON).asText();
+                    }
+                }
+                JsonNode usageNode = chunk.path(FIELD_USAGE);
+                if (usageNode.isObject()) {
+                    promptTokens = intOrNull(usageNode.path(FIELD_PROMPT_TOKENS));
+                    completionTokens = intOrNull(usageNode.path(FIELD_COMPLETION_TOKENS));
+                    totalTokens = intOrNull(usageNode.path(FIELD_TOTAL_TOKENS));
+                    reasoningTokens = usageNode.isMissingNode() ? null : extractReasoningTokens(usageNode);
+                }
+            }
+            long elapsedMillis = System.currentTimeMillis() - startMillis;
+
+            // 组装与非流式一致的产出
+            java.util.List<ToolCall> calls = callIds.isEmpty() ? null : callIds.entrySet().stream()
+                    .map(e -> new ToolCall(e.getValue(),
+                            callNames.getOrDefault(e.getKey(), ""),
+                            callArgs.containsKey(e.getKey()) ? callArgs.get(e.getKey()).toString() : ""))
+                    .toList();
+            String contentStr = content.isEmpty() ? null : content.toString();
+            String reasoningStr = reasoning.isEmpty() ? null : reasoning.toString();
+            LlmResponse response = calls != null
+                    ? new LlmResponse.ToolCallRequest(calls)
+                    : new LlmResponse.TextAnswer(contentStr, reasoningStr);
+            LlmCallTrace trace = new LlmCallTrace(url, requestBody, rawChunks.toString(), status, elapsedMillis);
+            LlmReply reply = new LlmReply(response, finishReason, 1, servedModel,
+                    promptTokens, completionTokens, totalTokens, reasoningTokens, trace);
+            log.info("[llm-stream] 完成: 耗时={}ms, finishReason={}, content={}字, reasoning={}字, toolCalls={}个",
+                    elapsedMillis, finishReason,
+                    contentStr == null ? 0 : contentStr.length(),
+                    reasoningStr == null ? 0 : reasoningStr.length(),
+                    calls == null ? 0 : calls.size());
+            return reply;
+        } catch (IOException e) {
+            log.error("[llm-stream] 请求失败(网络/IO), 耗时={}ms, url={}", System.currentTimeMillis() - startMillis, url, e);
+            throw new IllegalStateException("调用 LLM 失败(网络/IO): " + url, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("调用 LLM 被中断", e);
+        }
+    }
+
     // ---------- 请求组装 ----------
 
     private HttpRequest buildHttpRequest(String url, String requestBody) {

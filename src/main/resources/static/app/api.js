@@ -32,6 +32,41 @@ export const api = {
   restore: (id) => fetch('/api/sessions/' + id + '/restore', { method: 'POST' }).then(unwrap),
   chat: (payload) => fetch('/api/chat', json(payload)).then(unwrap),
 
+  /**
+   * SSE 流式提问：POST /api/chat/stream，事件逐个回调 onEvent(event)，
+   * 流结束后 resolve 最后一个事件（agent_completed / agent_failed）。
+   * 事件自带 type 字段（ask_started/message_completed/tool_call_*…），见后端 ChatEvent。
+   */
+  chatStream: async (payload, onEvent) => {
+    const res = await fetch('/api/chat/stream', json(payload));
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const err = new Error(data.error || ('HTTP ' + res.status));
+      err.status = res.status;
+      throw err;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let last = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        try {
+          last = JSON.parse(line.slice(5).trim());
+          if (onEvent) onEvent(last);
+        } catch { /* 坏行忽略，不炸流 */ }
+      }
+    }
+    return last;
+  },
+
   // Agent
   agents: () => fetch('/api/agents').then(unwrap),
   createAgent: (body) => fetch('/api/agents', json(body)).then(unwrap),
