@@ -339,9 +339,25 @@ export function turnsOf(messages) {
 function extractReasoning(entry) {
   try {
     const det = typeof entry.detail === 'string' ? JSON.parse(entry.detail) : entry.detail;
-    const rb = typeof det.responseBody === 'string' ? JSON.parse(det.responseBody) : det.responseBody;
-    const rc = rb && rb.choices && rb.choices[0] && rb.choices[0].message && rb.choices[0].message.reasoning_content;
-    return typeof rc === 'string' && rc.trim() ? rc : null;
+    const rb = typeof det.responseBody === 'string' ? det.responseBody : JSON.stringify(det.responseBody || '');
+    // 格式一：非流式标准 JSON，choices[0].message.reasoning_content
+    try {
+      const json = JSON.parse(rb);
+      const rc = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.reasoning_content;
+      if (typeof rc === 'string' && rc.trim()) return rc;
+    } catch { /* 不是单个 JSON → 流式 chunk 拼接，走下面 */ }
+    // 格式二：流式 chunk 拼接（data: 行序列，stream:true 后的 trace 原文），逐块取 delta.reasoning_content
+    let out = '';
+    for (const line of rb.split('\n')) {
+      const s = line.trim();
+      if (!s.startsWith('data:') || s.includes('[DONE]')) continue;
+      try {
+        const c = JSON.parse(s.slice(5).trim());
+        const d = c && c.choices && c.choices[0] && c.choices[0].delta && c.choices[0].delta.reasoning_content;
+        if (typeof d === 'string') out += d;
+      } catch { /* 坏行跳过不炸 */ }
+    }
+    return out.trim() || null;
   } catch {
     return null;
   }

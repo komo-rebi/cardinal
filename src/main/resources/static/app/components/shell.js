@@ -6,7 +6,7 @@
  * 顶栏：会话标题 + 模型选择 + 会话 ID
  * 底栏：输入框 + Agent 选择 + 工具/参数状态
  */
-import { ref, computed } from '../vue.js';
+import { ref, computed, watch, nextTick } from '../vue.js';
 import { state, activeParams, currentAgent, enabledToolCount, filteredSessions, turnsOf,
          send, newSession, openSession, archiveSession, restoreSession,
          switchAgent, toggleSidebar } from '../store.js';
@@ -235,10 +235,35 @@ export const MessageFlow = {
           </template>
         </div>
       </div>
+      <!-- 流式自动滚动锚点：始终在消息流末尾 -->
+      <div ref="flowTail"></div>
     </div>
   `,
   setup() {
-    return { state, samples: ['帮我计算 12*(3+4) 再除以 2', '你有哪些工具可用？', '用一句话介绍你自己'] };
+    // 流式自动滚动：进度/思考/正文/分段一变 + 完成回填瞬间，都把滚动容器拉到底（输出到哪行跟到哪行）
+    const flowTail = ref(null);
+    const tailSig = () => {
+      const last = state.messages[state.messages.length - 1];
+      if (!last || !last.pending) return 'done';
+      return 'live|' + [last.progress || '', (last.curReasoning || '').length,
+        (last.curContent || '').length, (last.segments || []).length].join('|');
+    };
+    watch(tailSig, (nv, ov) => {
+      if (nv === ov) return;
+      nextTick(() => {
+        const el = flowTail.value;
+        if (!el) return;
+        let sc = el.parentElement;
+        while (sc && sc !== document.body) {
+          const style = getComputedStyle(sc);
+          if (style.overflowY === 'auto' || style.overflowY === 'scroll') { sc.scrollTop = sc.scrollHeight; return; }
+          sc = sc.parentElement;
+        }
+        el.scrollIntoView({ block: 'end' }); // 兑底：页面级滚动场景
+      });
+    });
+    return { state, flowTail,
+      samples: ['帮我计算 12*(3+4) 再除以 2', '你有哪些工具可用？', '用一句话介绍你自己'] };
   },
   computed: {
     /** 轮次序列（user + 段序列 + 最终行），见 store.turnsOf。 */
