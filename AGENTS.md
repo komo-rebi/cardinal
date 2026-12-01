@@ -1,6 +1,6 @@
-# 02-java-agent · 项目须知（AI 必读）
+# Cardinal · 开发约定（AI 协作必读）
 
-手写最小 AI 多智能体框架（学习载体），Spring Boot 3 作 harness。需求与目标见 `docs/需求.md`（如有）。
+自研 AI Agent 工作台与框架（设计吸收 pi / norma 思想，详见 README）。本文是 AI 协作开发约定。
 
 ## Java 版本与命令行构建（重要）
 

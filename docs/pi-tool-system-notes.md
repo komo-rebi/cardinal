@@ -196,7 +196,7 @@ loop 的多个钩子带显式合同注释：`StreamFn`/`convertToLlm`/`transform
 
 ---
 
-## 五、对 02-java-agent（Java 手写框架）的借鉴点
+## 五、对 Cardinal（Java 手写框架）的借鉴点
 
 对照现状：`ToolDefinition`/`ToolCall`/`ToolExecution` 领域模型已就绪，`RegistryToolRegistry` 管注册，`AnthropicChatClient`/`OpenAiCompatChatClient` 双通道，正在按 pi 会话树改造上下文（见 docs/context-design-notes.md）。以下 5 条按性价比排序：
 
@@ -243,4 +243,4 @@ pi 三处防御值得照抄：
 | convertToLlm（上下文投影） | `dist/core/messages.js` |
 | 系统提示 sections/diff | `dist/core/system-prompt.d.ts` |
 
-> 调研人：卡卡西（worker-zhou）· 2026-02-06 · 供 02-java-agent 工具系统与上下文改造参考
+> 调研人：卡卡西（worker-zhou）· 2026-02-06 · 供 Cardinal 工具系统与上下文改造参考

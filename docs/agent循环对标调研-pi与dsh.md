@@ -1,17 +1,17 @@
 # Agent 循环对标调研：pi 与 deepseek-harness（dsh）
 
-> 调研日期：2026-11-17 · 调研人：旺仔 + 用户 · 用途：study-pi 学习项目下一步演进参考
+> 调研日期：2026-11-17 · 用途：Cardinal 演进参考
 > 源码版本：本地 workspace2 工作副本（`D:/workspace2/pi/`、`D:/workspace2/deepseek-harness/`）
 
 ## 0. 为什么做这次调研
 
-我们在 study-pi（02-java-agent）里实现了最小 agent 循环（`ChatAppService.while(true)` + `LoopPolicy` 5 跳预算），
+我们在 Cardinal里实现了最小 agent 循环（`ChatAppService.while(true)` + `LoopPolicy` 5 跳预算），
 并通过佳木斯 4 跳自纠演示验证了多轮循环与失败自纠。本次对标两个工业级开源 harness 的循环实现，
 找差距、定下一步演进方向。
 
 ## 1. 三家循环结构对比
 
-| 维度 | study-pi（我们） | pi | dsh |
+| 维度 | Cardinal（我们） | pi | dsh |
 |---|---|---|---|
 | 语言/形态 | Java / Spring Boot 同步服务 | TypeScript / 事件流 | TypeScript / 事件溯源 |
 | 循环结构 | 单层 `while(true)`（ChatAppService:195） | 双层：外层 follow-up + 内层工具轮（agent-loop.ts runLoop） | `kick: while(await this.turn())` + `turn: while(true){step}`（agent.ts:253/315） |

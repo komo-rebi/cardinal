@@ -13,9 +13,9 @@ import { api } from './api.js';
 import { nowTime, shiftTime, extractCallSystem } from './utils.js';
 import { message } from './naive.js';
 
-const CFG_KEY = 'study-pi.params';
-const UI_KEY = 'study-pi.ui';
-const AGENT_KEY = 'study-pi.agentId';
+const CFG_KEY = 'cardinal.params';
+const UI_KEY = 'cardinal.ui';
+const AGENT_KEY = 'cardinal.agentId';
 
 const PARAM_IDS = ['model', 'temperature', 'top_p', 'max_tokens', 'n', 'presence_penalty', 'frequency_penalty', 'seed', 'stop'];
 const NUMERIC = new Set(['temperature', 'top_p', 'max_tokens', 'n', 'presence_penalty', 'frequency_penalty', 'seed']);
