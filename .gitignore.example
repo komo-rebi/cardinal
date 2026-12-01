@@ -1,5 +1,0 @@
-.env
-_target/
-target/
-_tmp/
-*.log
