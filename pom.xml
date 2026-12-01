@@ -16,10 +16,10 @@
     <relativePath/>
   </parent>
 
-  <groupId>com.study</groupId>
-  <artifactId>java-agent</artifactId>
+  <groupId>com.cardinal</groupId>
+  <artifactId>cardinal</artifactId>
   <version>0.1.0-SNAPSHOT</version>
-  <name>java-agent</name>
+  <name>cardinal</name>
   <description>手写最小 AI 多智能体框架（学习载体），Spring Boot 作 harness</description>
 
   <properties>

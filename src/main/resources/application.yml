@@ -38,4 +38,4 @@ llm:
 
 logging:
   level:
-    com.study.agent: INFO
+    com.cardinal.agent: INFO
